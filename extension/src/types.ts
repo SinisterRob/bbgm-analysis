@@ -152,5 +152,43 @@ export interface TradeEvaluation {
   outSurplusM: number;
   inSurplusM: number;
   netSurplusM: number;
+  salaryLegal: boolean;
+  salaryRuleNote: string;
   verdict: "Strong Win" | "Slight Win" | "Fair Value" | "Slight Overpay" | "Heavy Overpay";
+}
+
+export interface PositionGap {
+  posGroup: Exclude<PosGroup, "Other">;
+  teamBestXBpm: number;
+  leagueStarterMedian: number;
+  delta: number; // negative means team is below league starter median
+  isNeed: boolean;
+}
+
+export interface TeamNeedsReport {
+  payrollM: number;
+  capSpaceM: number; // positive = under cap, negative = over cap
+  positionGaps: PositionGap[];
+  weakPositions: Array<Exclude<PosGroup, "Other">>;
+  missingSynergy: Array<{ skill: string; label: string; bpmLift: number }>;
+}
+
+export interface TradeSuggestion {
+  partnerTid: number;
+  partnerAbbrev: string;
+  target: ScoredPlayer;
+  evalRes: TradeEvaluation;
+  ovrDiff: number; // target.ovr - avg(outgoing.ovr)
+  fillsNeed: boolean;
+  addsSynergy: string[];
+  score: number;
+}
+
+export interface RankedDraftProspect {
+  player: ScoredPlayer;
+  modelRank: number;
+  consensusRank: number; // AI draft order proxy (POT + OVR)
+  stealDelta: number; // consensusRank - modelRank (positive = undervalued steal)
+  tier: "Tier 1" | "Tier 2" | "Sleeper" | "Depth";
+  fillsNeed: boolean;
 }

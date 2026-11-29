@@ -1,10 +1,17 @@
 // extension/src/ui.ts
-// Shadow-DOM 4-tab GM Copilot drawer (Roster, Free Agents, Draft Board, Trade Lab).
+// Shadow-DOM 4-tab GM Copilot decision drawer (Roster, Free Agents, Draft Board, Trade Lab).
 
-import { evaluateTrade, scorePlayer } from "./scoring";
-import type { LeagueSnapshot, ModelWeights, ScoredPlayer } from "./types";
+import {
+  analyzeTeamNeeds,
+  evaluateTrade,
+  findBestTradeTargets,
+  getRosterActionTag,
+  rankDraftBoard,
+  scorePlayer
+} from "./scoring";
+import type { LeagueSnapshot, ModelWeights, ScoredPlayer, TeamNeedsReport } from "./types";
 
-type TabId = "roster" | "fa" | "draft" | "trade";
+export type TabId = "roster" | "fa" | "draft" | "trade";
 
 interface UIState {
   open: boolean;
@@ -17,10 +24,11 @@ interface UIState {
   selectedTid: number;
   faPos: string;
   faMaxSal: number;
+  faOnlyNeed: boolean;
   faSort: "surplusValueM" | "xWinsPer10M" | "xBpm" | "edgeVsOvr";
   draftPos: string;
   draftYear: string;
-  draftSort: "draftScore" | "xBpm" | "linearCoreAvg" | "edgeVsOvr";
+  draftSort: "modelRank" | "stealDelta" | "xBpm" | "linearCoreAvg";
   tradePartnerTid: number;
   tradeOutPids: Set<number>;
   tradeInPids: Set<number>;
@@ -53,16 +61,14 @@ const STYLES = `
     gap: 8px;
   }
   .fab:hover { background: #c45a1a; }
-  .fab .dot {
-    width: 8px; height: 8px; border-radius: 50%; background: #c45a1a;
-  }
+  .fab .dot { width: 8px; height: 8px; border-radius: 50%; background: #c45a1a; }
   .fab:hover .dot { background: #ffffff; }
 
   .drawer {
     position: fixed;
     top: 0;
     right: 0;
-    width: min(560px, 100vw);
+    width: min(610px, 100vw);
     height: 100vh;
     z-index: 2147483001;
     background: #f6f4ef;
@@ -82,30 +88,16 @@ const STYLES = `
     justify-content: space-between;
     gap: 8px;
   }
-  .title-block h2 {
-    margin: 0;
-    font-size: 14px;
-    font-weight: 700;
-    letter-spacing: -0.01em;
-  }
+  .title-block h2 { margin: 0; font-size: 14px; font-weight: 700; letter-spacing: -0.01em; }
   .title-block .sub {
     font-size: 11px;
     color: #4c535f;
     font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
   }
-  .hdr-actions {
-    display: flex;
-    align-items: center;
-    gap: 6px;
-  }
-  button {
-    font: inherit;
-    cursor: pointer;
-  }
-  button:focus-visible, select:focus-visible {
-    outline: 2px solid #c45a1a;
-    outline-offset: 1px;
-  }
+  .hdr-actions { display: flex; align-items: center; gap: 6px; }
+  button { font: inherit; cursor: pointer; }
+  button:focus-visible, select:focus-visible { outline: 2px solid #c45a1a; outline-offset: 1px; }
+
   .btn {
     border: 1px solid #bdb4a3;
     background: #ffffff;
@@ -116,11 +108,17 @@ const STYLES = `
     font-weight: 600;
   }
   .btn:hover { background: #f0ece3; }
-  .btn-active {
-    background: #181c22;
-    color: #ffffff;
-    border-color: #181c22;
+  .btn-active { background: #181c22; color: #ffffff; border-color: #181c22; }
+  .btn-xs {
+    border: 1px solid #bdb4a3;
+    background: #ffffff;
+    color: #181c22;
+    padding: 1px 6px;
+    border-radius: 3px;
+    font-size: 10.5px;
+    font-weight: 600;
   }
+  .btn-xs:hover { background: #181c22; color: #ffffff; border-color: #181c22; }
 
   .tabs {
     display: grid;
@@ -148,10 +146,29 @@ const STYLES = `
     top: 1px;
   }
 
-  .body {
-    flex: 1;
-    overflow-y: auto;
-    padding: 12px 14px;
+  .body { flex: 1; overflow-y: auto; padding: 12px 14px; }
+
+  /* Needs & Cap Strip */
+  .needs-strip {
+    background: #ffffff;
+    border: 1px solid #d9d2c5;
+    border-left: 3px solid #c45a1a;
+    border-radius: 4px;
+    padding: 7px 10px;
+    margin-bottom: 10px;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px 12px;
+    align-items: center;
+    font-size: 11.5px;
+  }
+  .needs-item { display: inline-flex; align-items: center; gap: 4px; }
+  .needs-lbl {
+    font-size: 10px;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    color: #666e7a;
+    font-weight: 700;
   }
 
   .kpi-row {
@@ -184,7 +201,7 @@ const STYLES = `
   .controls {
     display: flex;
     flex-wrap: wrap;
-    gap: 6px;
+    gap: 8px;
     align-items: center;
     margin-bottom: 10px;
   }
@@ -230,31 +247,32 @@ const STYLES = `
     font-variant-numeric: tabular-nums;
     white-space: nowrap;
   }
-  td {
-    padding: 5px 6px;
-    border-bottom: 1px solid #f0ece3;
-  }
+  td { padding: 5px 6px; border-bottom: 1px solid #f0ece3; vertical-align: middle; }
   tbody tr:hover { background: #faf8f4; }
 
-  .pos-badge {
+  .badge {
     display: inline-block;
-    background: #f0ece3;
-    color: #181c22;
     font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-    font-size: 10px;
+    font-size: 9.5px;
     font-weight: 700;
-    padding: 1px 4px;
+    padding: 1px 5px;
     border-radius: 3px;
+    white-space: nowrap;
   }
+  .b-neu  { background: #f0ece3; color: #181c22; }
+  .b-good { background: #dff0f1; color: #1c6b72; }
+  .b-pos  { background: #f7e6da; color: #c45a1a; }
+  .b-neg  { background: #f9e4e4; color: #b23838; }
+
   .skills {
     font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
     font-size: 10px;
     color: #1c6b72;
     margin-left: 4px;
   }
-  .pos-num { color: #c45a1a; font-weight: 700; }
+  .pos-num  { color: #c45a1a; font-weight: 700; }
   .good-num { color: #1c6b72; font-weight: 700; }
-  .neg-num { color: #b23838; font-weight: 700; }
+  .neg-num  { color: #b23838; font-weight: 700; }
 
   /* Trade Lab */
   .trade-banner {
@@ -266,33 +284,56 @@ const STYLES = `
   }
   .trade-verdict-row {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
     justify-content: space-between;
+    gap: 6px;
     margin-bottom: 8px;
   }
+  .verdict-group { display: inline-flex; align-items: center; gap: 6px; }
   .verdict-pill {
-    font-size: 11px;
+    font-size: 10.5px;
     font-weight: 700;
-    padding: 2px 8px;
+    padding: 2px 7px;
     border-radius: 4px;
     text-transform: uppercase;
     letter-spacing: 0.04em;
   }
-  .v-win { background: #dff0f1; color: #1c6b72; }
+  .v-win  { background: #dff0f1; color: #1c6b72; }
   .v-fair { background: #f0ece3; color: #4c535f; }
   .v-loss { background: #f9e4e4; color: #b23838; }
 
-  .trade-cols {
-    display: grid;
-    grid-template-columns: 1fr 1fr;
-    gap: 8px;
+  .suggest-box {
+    background: #ffffff;
+    border: 1px solid #d9d2c5;
+    border-left: 3px solid #1c6b72;
+    border-radius: 4px;
+    padding: 8px 10px;
+    margin-bottom: 10px;
   }
-  .trade-col h4 {
+  .suggest-box h4 {
     margin: 0 0 6px;
     font-size: 11px;
     text-transform: uppercase;
-    color: #4c535f;
+    letter-spacing: 0.04em;
+    color: #1c6b72;
   }
+  .suggest-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 4px 6px;
+    border-radius: 3px;
+    border: 1px solid #f0ece3;
+    margin-bottom: 4px;
+    cursor: pointer;
+    font-size: 11.5px;
+  }
+  .suggest-row:hover { background: #f6f4ef; border-color: #1c6b72; }
+
+  .trade-cols { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+  .trade-col h4 { margin: 0 0 6px; font-size: 11px; text-transform: uppercase; color: #4c535f; }
   .pick-row {
     display: flex;
     align-items: center;
@@ -303,11 +344,11 @@ const STYLES = `
     border-radius: 4px;
     margin-bottom: 4px;
     cursor: pointer;
-    font-size: 11.5px;
+    font-size: 11px;
   }
   .pick-row:hover { border-color: #181c22; }
   .pick-row.selected-out { background: #f9e4e4; border-color: #b23838; }
-  .pick-row.selected-in { background: #dff0f1; border-color: #1c6b72; }
+  .pick-row.selected-in  { background: #dff0f1; border-color: #1c6b72; }
 
   .status-box {
     background: #ffffff;
@@ -338,7 +379,7 @@ export function mountGMCopilotUI(
   weights: ModelWeights,
   loadLeague: () => Promise<LeagueSnapshot>,
   options: { startOpen?: boolean } = {}
-): { refresh: () => Promise<void> } {
+): { refresh: () => Promise<void>; setTab: (tab: TabId) => void } {
   const host = document.createElement("div");
   host.id = "bbgm-gm-copilot-root";
   document.body.appendChild(host);
@@ -355,10 +396,11 @@ export function mountGMCopilotUI(
     selectedTid: 0,
     faPos: "ALL",
     faMaxSal: 999,
+    faOnlyNeed: false,
     faSort: "surplusValueM",
     draftPos: "ALL",
     draftYear: "ALL",
-    draftSort: "draftScore",
+    draftSort: "modelRank",
     tradePartnerTid: 1,
     tradeOutPids: new Set(),
     tradeInPids: new Set()
@@ -376,6 +418,11 @@ export function mountGMCopilotUI(
       if (s) scored.push(s);
     }
     state.scored = scored;
+  }
+
+  function getCurrentNeeds(): TeamNeedsReport {
+    const cap = state.snapshot?.salaryCapM ?? 136;
+    return analyzeTeamNeeds(state.selectedTid, state.scored, cap);
   }
 
   async function refresh() {
@@ -399,7 +446,40 @@ export function mountGMCopilotUI(
     }
   }
 
-  function renderRosterTab(): string {
+  function setTab(tab: TabId) {
+    if (state.tab !== tab) {
+      state.tab = tab;
+      render();
+    }
+  }
+
+  function renderNeedsStrip(needs: TeamNeedsReport): string {
+    const capBadge = needs.capSpaceM >= 0
+      ? `<span class="badge b-good">+$${needs.capSpaceM.toFixed(1)}M space</span>`
+      : `<span class="badge b-pos">Over cap $${Math.abs(needs.capSpaceM).toFixed(1)}M</span>`;
+
+    const weakHtml = needs.weakPositions
+      .map(pos => {
+        const g = needs.positionGaps.find(x => x.posGroup === pos);
+        const deltaStr = g ? ` (${fmtSigned(g.delta, 1)})` : "";
+        return `<span class="badge b-neg">${pos}${deltaStr}</span>`;
+      })
+      .join(" ");
+
+    const synHtml = needs.missingSynergy.length > 0
+      ? needs.missingSynergy.slice(0, 3).map(s => `<span class="badge b-pos">${s.skill} (+${s.bpmLift.toFixed(1)})</span>`).join(" ")
+      : `<span class="badge b-good">All key tags covered</span>`;
+
+    return `
+      <div class="needs-strip" aria-label="Team needs and cap status">
+        <span class="needs-item"><span class="needs-lbl">Cap:</span> ${capBadge}</span>
+        <span class="needs-item"><span class="needs-lbl">Weak Pos:</span> ${weakHtml}</span>
+        <span class="needs-item"><span class="needs-lbl">Missing Synergy:</span> ${synHtml}</span>
+      </div>
+    `;
+  }
+
+  function renderRosterTab(needs: TeamNeedsReport): string {
     const snap = state.snapshot!;
     const roster = state.scored
       .filter(p => p.tid === state.selectedTid)
@@ -407,7 +487,6 @@ export function mountGMCopilotUI(
 
     const top10 = roster.slice(0, 10);
     const totalXWins = top10.reduce((a, p) => a + p.xWins, 0);
-    const totalPayroll = roster.reduce((a, p) => a + p.salaryM, 0);
     const totalSurplus = roster.reduce((a, p) => a + p.surplusValueM, 0);
     const avgEdge = top10.length > 0 ? top10.reduce((a, p) => a + p.edgeVsOvr, 0) / top10.length : 0;
 
@@ -417,66 +496,88 @@ export function mountGMCopilotUI(
       .map(t => `<option value="${t.tid}" ${t.tid === state.selectedTid ? "selected" : ""}>${escapeHtml(t.abbrev)} — ${escapeHtml(t.region)} ${escapeHtml(t.name)}</option>`)
       .join("");
 
-    const rows = roster.map(p => `
-      <tr>
-        <td><strong>${escapeHtml(p.name)}</strong>${p.skills.length ? `<span class="skills">${escapeHtml(p.skills.join(","))}</span>` : ""}</td>
-        <td><span class="pos-badge">${escapeHtml(p.pos)}</span></td>
-        <td class="num">${p.age ?? "—"}</td>
-        <td class="num">${p.ovr}</td>
-        <td class="num ${p.xBpm >= 0 ? "good-num" : "neg-num"}">${fmtSigned(p.xBpm)}</td>
-        <td class="num ${p.edgeVsOvr >= 0.5 ? "pos-num" : p.edgeVsOvr <= -0.5 ? "neg-num" : ""}">${fmtSigned(p.edgeVsOvr)}</td>
-        <td class="num">${p.xWins.toFixed(1)}</td>
-        <td class="num">$${p.salaryM.toFixed(1)}M</td>
-        <td class="num ${p.surplusValueM >= 0 ? "good-num" : "neg-num"}">${fmtSigned(p.surplusValueM)}M</td>
-      </tr>
-    `).join("");
+    const rows = roster.map(p => {
+      const tag = getRosterActionTag(p);
+      return `
+        <tr>
+          <td><strong>${escapeHtml(p.name)}</strong>${p.skills.length ? `<span class="skills">${escapeHtml(p.skills.join(","))}</span>` : ""}</td>
+          <td><span class="badge b-neu">${escapeHtml(p.pos)}</span></td>
+          <td class="num">${p.ovr}</td>
+          <td class="num ${p.xBpm >= 0 ? "good-num" : "neg-num"}">${fmtSigned(p.xBpm)}</td>
+          <td class="num ${p.edgeVsOvr >= 0.5 ? "pos-num" : p.edgeVsOvr <= -0.5 ? "neg-num" : ""}">${fmtSigned(p.edgeVsOvr)}</td>
+          <td class="num">${p.xWins.toFixed(1)}</td>
+          <td class="num">$${p.salaryM.toFixed(1)}M</td>
+          <td class="num ${p.surplusValueM >= 0 ? "good-num" : "neg-num"}">${fmtSigned(p.surplusValueM)}M</td>
+          <td><span class="badge b-${tag.tone}">${tag.label}</span></td>
+          <td><button type="button" class="btn-xs" data-shop-pid="${p.pid}" title="Find realistic trade targets for ${escapeHtml(p.name)}">Shop</button></td>
+        </tr>
+      `;
+    }).join("");
 
     return `
       <div class="controls">
         <label>Team: <select id="sel-roster-team">${teamOpts}</select></label>
       </div>
+      ${renderNeedsStrip(needs)}
       <div class="kpi-row">
         <div class="kpi"><div class="kpi-lbl">Top-10 xWins</div><div class="kpi-val">${totalXWins.toFixed(1)}</div></div>
-        <div class="kpi"><div class="kpi-lbl">Payroll / Cap</div><div class="kpi-val">$${totalPayroll.toFixed(1)}M</div></div>
+        <div class="kpi"><div class="kpi-lbl">Payroll</div><div class="kpi-val">$${needs.payrollM.toFixed(1)}M</div></div>
         <div class="kpi"><div class="kpi-lbl">Roster Surplus</div><div class="kpi-val ${totalSurplus >= 0 ? "good-num" : "neg-num"}">${fmtSigned(totalSurplus)}M</div></div>
         <div class="kpi"><div class="kpi-lbl">Avg Edge vs OVR</div><div class="kpi-val ${avgEdge >= 0 ? "pos-num" : "neg-num"}">${fmtSigned(avgEdge, 2)}</div></div>
       </div>
       <table>
         <thead>
           <tr>
-            <th>Player</th><th>Pos</th><th class="num">Age</th><th class="num">OVR</th>
+            <th>Player</th><th>Pos</th><th class="num">OVR</th>
             <th class="num">xBPM</th><th class="num">Edge</th><th class="num">xW</th>
-            <th class="num">Sal</th><th class="num">Surplus</th>
+            <th class="num">Sal</th><th class="num">Surplus</th><th>Action</th><th></th>
           </tr>
         </thead>
-        <tbody>${rows || `<tr><td colspan="9">No players on this roster.</td></tr>`}</tbody>
+        <tbody>${rows || `<tr><td colspan="10">No players on this roster.</td></tr>`}</tbody>
       </table>
     `;
   }
 
-  function renderFATab(): string {
+  function renderFATab(needs: TeamNeedsReport): string {
+    const weakSet = new Set<string>(needs.weakPositions);
+    const missingSet = new Set(needs.missingSynergy.map(s => s.skill));
+
     const fas = state.scored
       .filter(p => p.tid === -1)
       .filter(p => state.faPos === "ALL" || p.posGroup === state.faPos)
       .filter(p => p.salaryM <= state.faMaxSal)
+      .filter(p => {
+        if (!state.faOnlyNeed) return true;
+        return weakSet.has(p.posGroup) || p.skills.some(sk => missingSet.has(sk));
+      })
       .sort((a, b) => (b[state.faSort] - a[state.faSort]) || (b.xBpm - a.xBpm))
       .slice(0, 35);
 
-    const rows = fas.map(p => `
-      <tr>
-        <td><strong>${escapeHtml(p.name)}</strong>${p.skills.length ? `<span class="skills">${escapeHtml(p.skills.join(","))}</span>` : ""}</td>
-        <td><span class="pos-badge">${escapeHtml(p.pos)}</span></td>
-        <td class="num">${p.age ?? "—"}</td>
-        <td class="num">${p.ovr}</td>
-        <td class="num ${p.xBpm >= 0 ? "good-num" : "neg-num"}">${fmtSigned(p.xBpm)}</td>
-        <td class="num ${p.edgeVsOvr >= 0.5 ? "pos-num" : p.edgeVsOvr <= -0.5 ? "neg-num" : ""}">${fmtSigned(p.edgeVsOvr)}</td>
-        <td class="num">$${p.salaryM.toFixed(1)}M</td>
-        <td class="num">${p.xWinsPer10M.toFixed(1)}</td>
-        <td class="num ${p.surplusValueM >= 0 ? "good-num" : "neg-num"}">${fmtSigned(p.surplusValueM)}M</td>
-      </tr>
-    `).join("");
+    const rows = fas.map(p => {
+      const fillsPos = weakSet.has(p.posGroup);
+      const addsSyn = p.skills.filter(sk => missingSet.has(sk));
+      const fitBadges = [
+        fillsPos ? `<span class="badge b-good">NEED</span>` : "",
+        ...addsSyn.map(sk => `<span class="badge b-pos">+${sk}</span>`)
+      ].filter(Boolean).join(" ");
+
+      return `
+        <tr>
+          <td><strong>${escapeHtml(p.name)}</strong>${p.skills.length ? `<span class="skills">${escapeHtml(p.skills.join(","))}</span>` : ""}</td>
+          <td><span class="badge b-neu">${escapeHtml(p.pos)}</span></td>
+          <td class="num">${p.ovr}</td>
+          <td class="num ${p.xBpm >= 0 ? "good-num" : "neg-num"}">${fmtSigned(p.xBpm)}</td>
+          <td class="num ${p.edgeVsOvr >= 0.5 ? "pos-num" : p.edgeVsOvr <= -0.5 ? "neg-num" : ""}">${fmtSigned(p.edgeVsOvr)}</td>
+          <td class="num">$${p.salaryM.toFixed(1)}M</td>
+          <td class="num good-num">$${p.fairSalaryM.toFixed(1)}M</td>
+          <td class="num ${p.surplusValueM >= 0 ? "good-num" : "neg-num"}">${fmtSigned(p.surplusValueM)}M</td>
+          <td>${fitBadges || "—"}</td>
+        </tr>
+      `;
+    }).join("");
 
     return `
+      ${renderNeedsStrip(needs)}
       <div class="controls">
         <label>Pos:
           <select id="sel-fa-pos">
@@ -486,26 +587,28 @@ export function mountGMCopilotUI(
         <label>Max Ask:
           <select id="sel-fa-sal">
             <option value="999" ${state.faMaxSal === 999 ? "selected" : ""}>Any</option>
-            <option value="5" ${state.faMaxSal === 5 ? "selected" : ""}>≤ $5M</option>
-            <option value="12" ${state.faMaxSal === 12 ? "selected" : ""}>≤ $12M</option>
-            <option value="25" ${state.faMaxSal === 25 ? "selected" : ""}>≤ $25M</option>
+            <option value="2.5" ${state.faMaxSal === 2.5 ? "selected" : ""}>Vet Min (≤$2.5M)</option>
+            <option value="6" ${state.faMaxSal === 6 ? "selected" : ""}>≤ $6M</option>
+            <option value="15" ${state.faMaxSal === 15 ? "selected" : ""}>≤ $15M</option>
           </select>
         </label>
         <label>Sort:
           <select id="sel-fa-sort">
             <option value="surplusValueM" ${state.faSort === "surplusValueM" ? "selected" : ""}>Surplus ($M)</option>
-            <option value="xWinsPer10M" ${state.faSort === "xWinsPer10M" ? "selected" : ""}>xWins / $10M</option>
             <option value="xBpm" ${state.faSort === "xBpm" ? "selected" : ""}>xBPM</option>
+            <option value="xWinsPer10M" ${state.faSort === "xWinsPer10M" ? "selected" : ""}>xWins / $10M</option>
             <option value="edgeVsOvr" ${state.faSort === "edgeVsOvr" ? "selected" : ""}>Edge vs OVR</option>
           </select>
         </label>
+        <label><input type="checkbox" id="chk-fa-need" ${state.faOnlyNeed ? "checked" : ""} /> Fits Need</label>
       </div>
       <table>
         <thead>
           <tr>
-            <th>Free Agent</th><th>Pos</th><th class="num">Age</th><th class="num">OVR</th>
+            <th>Free Agent</th><th>Pos</th><th class="num">OVR</th>
             <th class="num">xBPM</th><th class="num">Edge</th><th class="num">Ask</th>
-            <th class="num">xW/$10M</th><th class="num">Surplus</th>
+            <th class="num" title="Walk-away fair value based on modeled xWins">Max Bid</th>
+            <th class="num">Surplus</th><th>Fit</th>
           </tr>
         </thead>
         <tbody>${rows || `<tr><td colspan="9">No free agents match these filters.</td></tr>`}</tbody>
@@ -513,29 +616,48 @@ export function mountGMCopilotUI(
     `;
   }
 
-  function renderDraftTab(): string {
+  function renderDraftTab(needs: TeamNeedsReport): string {
     const allDraft = state.scored.filter(p => p.tid === -2);
     const years = Array.from(new Set(allDraft.map(p => p.draftYear).filter((y): y is number => y != null))).sort((a, b) => a - b);
 
-    const prospects = allDraft
+    const filtered = allDraft
       .filter(p => state.draftPos === "ALL" || p.posGroup === state.draftPos)
-      .filter(p => state.draftYear === "ALL" || String(p.draftYear) === state.draftYear)
-      .sort((a, b) => b[state.draftSort] - a[state.draftSort])
-      .slice(0, 40);
+      .filter(p => state.draftYear === "ALL" || String(p.draftYear) === state.draftYear);
 
-    const rows = prospects.map((p, idx) => `
-      <tr>
-        <td class="num">${idx + 1}</td>
-        <td><strong>${escapeHtml(p.name)}</strong>${p.skills.length ? `<span class="skills">${escapeHtml(p.skills.join(","))}</span>` : ""}</td>
-        <td><span class="pos-badge">${escapeHtml(p.pos)}</span></td>
-        <td class="num">${p.age ?? "—"}</td>
-        <td class="num">${p.ovr}/${p.pot}</td>
-        <td class="num ${p.xBpm >= 0 ? "good-num" : "neg-num"}">${fmtSigned(p.xBpm)}</td>
-        <td class="num ${p.edgeVsOvr >= 0.5 ? "pos-num" : ""}">${fmtSigned(p.edgeVsOvr)}</td>
-        <td class="num">${p.linearCoreAvg.toFixed(0)}</td>
-        <td class="num pos-num">${fmtSigned(p.draftScore)}</td>
-      </tr>
-    `).join("");
+    const ranked = rankDraftBoard(filtered, needs);
+    const sorted = ranked.slice().sort((a, b) => {
+      if (state.draftSort === "modelRank") return a.modelRank - b.modelRank;
+      if (state.draftSort === "stealDelta") return b.stealDelta - a.stealDelta;
+      if (state.draftSort === "xBpm") return b.player.xBpm - a.player.xBpm;
+      return b.player.linearCoreAvg - a.player.linearCoreAvg;
+    }).slice(0, 40);
+
+    const rows = sorted.map(r => {
+      const p = r.player;
+      const stealHtml = r.stealDelta >= 6
+        ? `<span class="badge b-good">+${r.stealDelta} Steal</span>`
+        : r.stealDelta <= -6
+        ? `<span class="badge b-neg">${r.stealDelta} Reach</span>`
+        : `<span class="badge b-neu">${fmtSigned(r.stealDelta, 0)}</span>`;
+
+      return `
+        <tr>
+          <td class="num">${r.modelRank}</td>
+          <td>
+            <strong>${escapeHtml(p.name)}</strong>
+            ${r.fillsNeed ? `<span class="badge b-good" style="margin-left:3px;">NEED</span>` : ""}
+            ${p.skills.length ? `<span class="skills">${escapeHtml(p.skills.join(","))}</span>` : ""}
+          </td>
+          <td><span class="badge b-neu">${escapeHtml(p.pos)}</span></td>
+          <td class="num">${p.age ?? "—"}</td>
+          <td class="num">${p.ovr}/${p.pot}</td>
+          <td class="num ${p.xBpm >= 0 ? "good-num" : "neg-num"}">${fmtSigned(p.xBpm)}</td>
+          <td class="num">${p.linearCoreAvg.toFixed(0)}</td>
+          <td class="num">#${r.consensusRank}</td>
+          <td>${stealHtml}</td>
+        </tr>
+      `;
+    }).join("");
 
     return `
       <div class="controls">
@@ -550,12 +672,12 @@ export function mountGMCopilotUI(
             ${["ALL", "PG", "SG", "SF", "PF", "C"].map(pos => `<option value="${pos}" ${state.draftPos === pos ? "selected" : ""}>${pos}</option>`).join("")}
           </select>
         </label>
-        <label>Rank By:
+        <label>Sort:
           <select id="sel-draft-sort">
-            <option value="draftScore" ${state.draftSort === "draftScore" ? "selected" : ""}>Draft Score</option>
+            <option value="modelRank" ${state.draftSort === "modelRank" ? "selected" : ""}>Model Rank</option>
+            <option value="stealDelta" ${state.draftSort === "stealDelta" ? "selected" : ""}>Biggest Steals vs AI</option>
             <option value="xBpm" ${state.draftSort === "xBpm" ? "selected" : ""}>Current xBPM</option>
             <option value="linearCoreAvg" ${state.draftSort === "linearCoreAvg" ? "selected" : ""}>Linear Core (Hgt/IQ/Reb)</option>
-            <option value="edgeVsOvr" ${state.draftSort === "edgeVsOvr" ? "selected" : ""}>Edge vs OVR</option>
           </select>
         </label>
       </div>
@@ -563,8 +685,8 @@ export function mountGMCopilotUI(
         <thead>
           <tr>
             <th class="num">#</th><th>Prospect</th><th>Pos</th><th class="num">Age</th>
-            <th class="num">OVR/POT</th><th class="num">xBPM</th><th class="num">Edge</th>
-            <th class="num">Core</th><th class="num">Score</th>
+            <th class="num">OVR/POT</th><th class="num">xBPM</th><th class="num">Core</th>
+            <th class="num" title="Estimated AI draft order based on POT+OVR">Mock</th><th>Value</th>
           </tr>
         </thead>
         <tbody>${rows || `<tr><td colspan="9">No draft prospects found in this league.</td></tr>`}</tbody>
@@ -572,7 +694,7 @@ export function mountGMCopilotUI(
     `;
   }
 
-  function renderTradeTab(): string {
+  function renderTradeTab(needs: TeamNeedsReport): string {
     const snap = state.snapshot!;
     const myPlayers = state.scored
       .filter(p => p.tid === state.selectedTid)
@@ -583,12 +705,42 @@ export function mountGMCopilotUI(
 
     const outgoing = myPlayers.filter(p => state.tradeOutPids.has(p.pid));
     const incoming = partnerPlayers.filter(p => state.tradeInPids.has(p.pid));
-    const evalRes = evaluateTrade(outgoing, incoming);
+    const evalRes = evaluateTrade(outgoing, incoming, needs.payrollM, snap.salaryCapM);
 
     const verdictCls =
       evalRes.verdict.includes("Win") ? "v-win"
       : evalRes.verdict.includes("Overpay") ? "v-loss"
       : "v-fair";
+
+    const capPill = outgoing.length === 0 && incoming.length === 0
+      ? ""
+      : `<span class="badge ${evalRes.salaryLegal ? "b-good" : "b-neg"}" title="${escapeHtml(evalRes.salaryRuleNote)}">${evalRes.salaryLegal ? "Cap Legal" : "Salary Mismatch"}</span>`;
+
+    // Live Trade Finder: scan all 29 other teams for realistic legal upgrades when outgoing is selected.
+    const suggestions = outgoing.length > 0
+      ? findBestTradeTargets(outgoing, state.selectedTid, state.scored, snap.teams, needs.payrollM, snap.salaryCapM, needs, 5)
+      : [];
+
+    const suggestHtml = outgoing.length === 0
+      ? `<div class="suggest-box"><h4>AI-Realistic Trade Finder</h4><div style="font-size:11.5px; color:#4c535f;">Select 1+ players under <strong>Send Out</strong> (or click <strong>Shop</strong> on Roster) to scan all 29 teams for salary-legal, ±3 OVR upgrades.</div></div>`
+      : `
+        <div class="suggest-box">
+          <h4>Top Realistic Targets Across All 29 Teams (Click to Load)</h4>
+          ${suggestions.length === 0
+            ? `<div style="font-size:11.5px; color:#4c535f;">No salary-legal 1-for-1 upgrades found within ±3 OVR. Try adding a salary filler or draft pick.</div>`
+            : suggestions.map(s => `
+              <div class="suggest-row" data-apply-partner="${s.partnerTid}" data-apply-pid="${s.target.pid}">
+                <span>
+                  <strong>${escapeHtml(s.target.name)}</strong>
+                  <span class="badge b-neu">${escapeHtml(s.partnerAbbrev)} · ${escapeHtml(s.target.pos)} · ${s.target.ovr} OVR</span>
+                  ${s.fillsNeed ? `<span class="badge b-good">NEED</span>` : ""}
+                  ${s.addsSynergy.map(sk => `<span class="badge b-pos">+${sk}</span>`).join(" ")}
+                </span>
+                <span class="num good-num">${fmtSigned(s.evalRes.netXWins)}W · ${fmtSigned(s.evalRes.netSurplusM)}M</span>
+              </div>
+            `).join("")}
+        </div>
+      `;
 
     const partnerOpts = snap.teams
       .filter(t => t.tid !== state.selectedTid)
@@ -602,7 +754,7 @@ export function mountGMCopilotUI(
         const cls = isSel ? (side === "out" ? "selected-out" : "selected-in") : "";
         return `
           <div class="pick-row ${cls}" data-trade-side="${side}" data-pid="${p.pid}">
-            <span><strong>${escapeHtml(p.name)}</strong> <span class="pos-badge">${escapeHtml(p.pos)}</span></span>
+            <span><strong>${escapeHtml(p.name)}</strong> <span class="badge b-neu">${escapeHtml(p.pos)} ${p.ovr}</span></span>
             <span class="num">${p.xWins.toFixed(1)}W · $${p.salaryM.toFixed(1)}M</span>
           </div>
         `;
@@ -616,15 +768,20 @@ export function mountGMCopilotUI(
       <div class="trade-banner">
         <div class="trade-verdict-row">
           <strong>Trade Evaluation (${outgoing.length} out &rarr; ${incoming.length} in)</strong>
-          <span class="verdict-pill ${verdictCls}">${evalRes.verdict}</span>
+          <span class="verdict-group">
+            ${capPill}
+            <span class="verdict-pill ${verdictCls}">${evalRes.verdict}</span>
+          </span>
         </div>
-        <div class="kpi-row" style="margin-bottom:0;">
+        <div class="kpi-row" style="margin-bottom:4px;">
           <div class="kpi"><div class="kpi-lbl">Net Δ xWins</div><div class="kpi-val ${evalRes.netXWins >= 0 ? "good-num" : "neg-num"}">${fmtSigned(evalRes.netXWins)}</div></div>
           <div class="kpi"><div class="kpi-lbl">Net Δ xBPM</div><div class="kpi-val ${evalRes.netXBpm >= 0 ? "good-num" : "neg-num"}">${fmtSigned(evalRes.netXBpm)}</div></div>
           <div class="kpi"><div class="kpi-lbl">Net Δ Salary</div><div class="kpi-val">${fmtSigned(evalRes.netSalaryM)}M</div></div>
           <div class="kpi"><div class="kpi-lbl">Net Surplus</div><div class="kpi-val ${evalRes.netSurplusM >= 0 ? "good-num" : "neg-num"}">${fmtSigned(evalRes.netSurplusM)}M</div></div>
         </div>
+        <div style="font-size:10.5px; color:#4c535f;">${escapeHtml(evalRes.salaryRuleNote)}</div>
       </div>
+      ${suggestHtml}
       <div class="trade-cols">
         <div class="trade-col">
           <h4>Send Out (Click to toggle)</h4>
@@ -651,14 +808,12 @@ export function mountGMCopilotUI(
       bodyHtml = `<div class="status-box err"><strong>Unable to read league:</strong> ${escapeHtml(state.error)}</div>`;
     } else if (!snap) {
       bodyHtml = `<div class="status-box">Click <strong>Refresh</strong> while inside a Basketball GM league to score players.</div>`;
-    } else if (state.tab === "roster") {
-      bodyHtml = renderRosterTab();
-    } else if (state.tab === "fa") {
-      bodyHtml = renderFATab();
-    } else if (state.tab === "draft") {
-      bodyHtml = renderDraftTab();
     } else {
-      bodyHtml = renderTradeTab();
+      const needs = getCurrentNeeds();
+      if (state.tab === "roster") bodyHtml = renderRosterTab(needs);
+      else if (state.tab === "fa") bodyHtml = renderFATab(needs);
+      else if (state.tab === "draft") bodyHtml = renderDraftTab(needs);
+      else bodyHtml = renderTradeTab(needs);
     }
 
     shadow.innerHTML = `
@@ -716,8 +871,22 @@ export function mountGMCopilotUI(
 
     shadow.getElementById("sel-roster-team")?.addEventListener("change", e => {
       state.selectedTid = Number((e.target as HTMLSelectElement).value);
+      state.tradeOutPids.clear();
       render();
     });
+
+    // 1-click "Shop" button on Roster -> jumps straight into Trade Lab with Trade Finder populated!
+    shadow.querySelectorAll<HTMLButtonElement>("[data-shop-pid]").forEach(btn => {
+      btn.addEventListener("click", () => {
+        const pid = Number(btn.dataset.shopPid);
+        state.tradeOutPids.clear();
+        state.tradeInPids.clear();
+        state.tradeOutPids.add(pid);
+        state.tab = "trade";
+        render();
+      });
+    });
+
     shadow.getElementById("sel-fa-pos")?.addEventListener("change", e => {
       state.faPos = (e.target as HTMLSelectElement).value;
       render();
@@ -730,6 +899,11 @@ export function mountGMCopilotUI(
       state.faSort = (e.target as HTMLSelectElement).value as UIState["faSort"];
       render();
     });
+    shadow.getElementById("chk-fa-need")?.addEventListener("change", e => {
+      state.faOnlyNeed = (e.target as HTMLInputElement).checked;
+      render();
+    });
+
     shadow.getElementById("sel-draft-pos")?.addEventListener("change", e => {
       state.draftPos = (e.target as HTMLSelectElement).value;
       render();
@@ -742,6 +916,7 @@ export function mountGMCopilotUI(
       state.draftSort = (e.target as HTMLSelectElement).value as UIState["draftSort"];
       render();
     });
+
     shadow.getElementById("sel-trade-partner")?.addEventListener("change", e => {
       state.tradePartnerTid = Number((e.target as HTMLSelectElement).value);
       state.tradeInPids.clear();
@@ -751,6 +926,16 @@ export function mountGMCopilotUI(
       state.tradeOutPids.clear();
       state.tradeInPids.clear();
       render();
+    });
+
+    // Click a Trade Finder suggestion -> auto-load partner team + player!
+    shadow.querySelectorAll<HTMLElement>("[data-apply-partner]").forEach(row => {
+      row.addEventListener("click", () => {
+        state.tradePartnerTid = Number(row.dataset.applyPartner);
+        state.tradeInPids.clear();
+        state.tradeInPids.add(Number(row.dataset.applyPid));
+        render();
+      });
     });
 
     shadow.querySelectorAll<HTMLElement>(".pick-row").forEach(row => {
@@ -769,5 +954,5 @@ export function mountGMCopilotUI(
   if (options.startOpen) {
     void refresh();
   }
-  return { refresh };
+  return { refresh, setTab };
 }

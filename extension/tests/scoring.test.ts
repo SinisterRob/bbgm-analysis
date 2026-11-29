@@ -2,7 +2,15 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import weightsJson from "../src/data/model_weights.json";
-import { evaluateTrade, mapArchetype, mapPosGroup, scorePlayer } from "../src/scoring";
+import {
+  analyzeTeamNeeds,
+  evaluateTrade,
+  findBestTradeTargets,
+  mapArchetype,
+  mapPosGroup,
+  rankDraftBoard,
+  scorePlayer
+} from "../src/scoring";
 import type { BBGMPlayer, BBGMTeam, ModelWeights } from "../src/types";
 
 const weights = weightsJson as unknown as ModelWeights;
@@ -98,4 +106,50 @@ test("star PG gets positive xBPM and significant skill synergy note", () => {
   assert.ok(s.xBpm > 3, `Expected star PG xBPM > 3, got ${s.xBpm}`);
   assert.ok(s.skillSynergyNote > 5, `Expected B+Ps+V synergy note > 5, got ${s.skillSynergyNote}`);
   assert.equal(s.teamAbbrev, "ATL");
+});
+
+test("evaluateTrade enforces 125% + $2.5M salary matching when over the cap", () => {
+  const cheap = scorePlayer(cheapGemWing, 2024, weights, teams, true)!; // $4.5M
+  const expensive = scorePlayer(overpaidBench, 2024, weights, teams, true)!; // $32.0M
+  // Over cap ($150M vs $136M cap): sending $4.5M cannot bring back $32M
+  const illegal = evaluateTrade([cheap], [expensive], 150, 136);
+  assert.equal(illegal.salaryLegal, false);
+  // Under cap ($90M vs $136M cap): $90 - $4.5 + $32 = $117.5M <= $136M -> legal!
+  const legalUnderCap = evaluateTrade([cheap], [expensive], 90, 136);
+  assert.equal(legalUnderCap.salaryLegal, true);
+});
+
+test("analyzeTeamNeeds and findBestTradeTargets surface realistic legal upgrades", () => {
+  const pOut = scorePlayer(overpaidBench, 2024, weights, teams, true)!; // tid=1, OVR 54, $32M
+  const pTarget = scorePlayer({ ...cheapGemWing, tid: 0 }, 2024, weights, teams, true)!; // tid=0, OVR 57, $4.5M
+  const pStar = scorePlayer(starPG, 2024, weights, teams, true)!; // tid=0, OVR 65, $40M
+  const allScored = [pOut, pTarget, pStar];
+
+  const needs = analyzeTeamNeeds(1, allScored, 136);
+  assert.ok(needs.weakPositions.length >= 1);
+  assert.ok(needs.missingSynergy.some(s => s.skill === "B"));
+
+  const suggestions = findBestTradeTargets(
+    [pOut], 1, allScored, Array.from(teams.values()), 140, 136, needs
+  );
+  assert.ok(suggestions.length >= 1, "Should find at least 1 realistic legal trade target");
+  assert.equal(suggestions[0]?.target.pid, pTarget.pid);
+  assert.equal(suggestions[0]?.evalRes.salaryLegal, true);
+});
+
+test("rankDraftBoard identifies undervalued steals vs consensus POT/OVR order", () => {
+  const highPotLowSkill = scorePlayer({
+    ...overpaidBench,
+    pid: 201, tid: -2,
+    ratings: [{ ...overpaidBench.ratings[0]!, ovr: 48, pot: 76 }]
+  }, 2024, weights, teams, true)!;
+  const sleeper = scorePlayer({
+    ...cheapGemWing,
+    pid: 202, tid: -2,
+    ratings: [{ ...cheapGemWing.ratings[0]!, ovr: 50, pot: 64 }]
+  }, 2024, weights, teams, true)!;
+  const needs = analyzeTeamNeeds(0, [scorePlayer(starPG, 2024, weights, teams, true)!], 136);
+  const ranked = rankDraftBoard([highPotLowSkill, sleeper], needs);
+  assert.equal(ranked[0]?.player.pid, sleeper.pid);
+  assert.ok((ranked[0]?.stealDelta ?? 0) > 0);
 });

@@ -8,9 +8,13 @@ import type {
   BBGMTeam,
   ModelWeights,
   PosGroup,
+  PositionGap,
+  RankedDraftProspect,
   RatingKey,
   ScoredPlayer,
-  TradeEvaluation
+  TeamNeedsReport,
+  TradeEvaluation,
+  TradeSuggestion
 } from "./types";
 
 export const RATING_KEYS: RatingKey[] = [
@@ -203,7 +207,9 @@ export function scorePlayer(
 
 export function evaluateTrade(
   outgoing: ScoredPlayer[],
-  incoming: ScoredPlayer[]
+  incoming: ScoredPlayer[],
+  teamPayrollM = 136,
+  salaryCapM = 136
 ): TradeEvaluation {
   const sum = (arr: ScoredPlayer[], fn: (p: ScoredPlayer) => number) =>
     arr.reduce((acc, p) => acc + fn(p), 0);
@@ -221,6 +227,23 @@ export function evaluateTrade(
   const netXWins = round2(inXWins - outXWins);
   const netSalaryM = round2(inSalaryM - outSalaryM);
   const netSurplusM = round2(inSurplusM - outSurplusM);
+
+  // BBGM salary-matching check: legal if post-trade payroll <= cap OR incoming <= 125% * outgoing + $2.5M.
+  const postTradePayroll = teamPayrollM - outSalaryM + inSalaryM;
+  const maxMatchAllowed = outSalaryM * 1.25 + 2.5;
+  let salaryLegal = true;
+  let salaryRuleNote = "Salary match legal";
+  if (outgoing.length === 0 && incoming.length === 0) {
+    salaryRuleNote = "Select players to evaluate";
+  } else if (postTradePayroll <= salaryCapM + 0.05) {
+    salaryRuleNote = `Legal (under $${salaryCapM.toFixed(0)}M cap)`;
+  } else if (inSalaryM <= maxMatchAllowed + 0.05) {
+    salaryRuleNote = `Legal (within 125% + $2.5M rule)`;
+  } else {
+    salaryLegal = false;
+    const overBy = round1(inSalaryM - maxMatchAllowed);
+    salaryRuleNote = `Illegal: incoming exceeds match by $${overBy}M`;
+  }
 
   // Composite score weighing both wins added and contract surplus.
   const composite = netXWins * 2.5 + netSurplusM * 0.45;
@@ -245,8 +268,194 @@ export function evaluateTrade(
     outSurplusM,
     inSurplusM,
     netSurplusM,
+    salaryLegal,
+    salaryRuleNote,
     verdict
   };
+}
+
+const CANONICAL_POS: Array<Exclude<PosGroup, "Other">> = ["PG", "SG", "SF", "PF", "C"];
+const KEY_SYNERGY_TAGS: Array<{ skill: string; label: string; bpmLift: number }> = [
+  { skill: "B",  label: "Ball Handler (B)", bpmLift: 3.08 },
+  { skill: "Ps", label: "Passer (Ps)",      bpmLift: 2.91 },
+  { skill: "Dp", label: "Perim Def (Dp)",   bpmLift: 1.03 },
+  { skill: "R",  label: "Rebounder (R)",    bpmLift: 1.10 }
+];
+
+function median(nums: number[]): number {
+  if (nums.length === 0) return 0;
+  const s = nums.slice().sort((a, b) => a - b);
+  const mid = Math.floor(s.length / 2);
+  return s.length % 2 === 1 ? (s[mid] ?? 0) : ((s[mid - 1] ?? 0) + (s[mid] ?? 0)) / 2;
+}
+
+/**
+ * Analyze a team's positional gaps vs. league starter medians, missing high-leverage synergy tags, and cap space.
+ */
+export function analyzeTeamNeeds(
+  userTid: number,
+  allScored: ScoredPlayer[],
+  salaryCapM: number
+): TeamNeedsReport {
+  const activeRoster = allScored.filter(p => p.tid >= 0);
+  const teamRoster = activeRoster.filter(p => p.tid === userTid).sort((a, b) => b.xBpm - a.xBpm);
+  const payrollM = round1(teamRoster.reduce((acc, p) => acc + p.salaryM, 0));
+  const capSpaceM = round1(salaryCapM - payrollM);
+
+  // League starter median per position: best player at each position on each of the 30 teams.
+  const tids = Array.from(new Set(activeRoster.map(p => p.tid)));
+  const positionGaps: PositionGap[] = CANONICAL_POS.map(pos => {
+    const leagueBests: number[] = [];
+    for (const tid of tids) {
+      const best = activeRoster
+        .filter(p => p.tid === tid && p.posGroup === pos)
+        .sort((a, b) => b.xBpm - a.xBpm)[0];
+      if (best) leagueBests.push(best.xBpm);
+    }
+    const lgMed = round2(median(leagueBests));
+    const teamBest = teamRoster.filter(p => p.posGroup === pos)[0]?.xBpm ?? -3.5;
+    const delta = round2(teamBest - lgMed);
+    return {
+      posGroup: pos,
+      teamBestXBpm: round2(teamBest),
+      leagueStarterMedian: lgMed,
+      delta,
+      isNeed: delta <= -1.0
+    };
+  });
+
+  // Always highlight at least the single weakest position if none is <= -1.0.
+  const sortedGaps = positionGaps.slice().sort((a, b) => a.delta - b.delta);
+  const weakPositions = sortedGaps
+    .filter((g, idx) => g.isNeed || idx === 0)
+    .slice(0, 2)
+    .map(g => g.posGroup);
+
+  // Check synergy coverage in top-8 rotation.
+  const top8 = teamRoster.slice(0, 8);
+  const teamSkills = new Set<string>();
+  for (const p of top8) {
+    for (const sk of p.skills) teamSkills.add(sk);
+  }
+  const missingSynergy = KEY_SYNERGY_TAGS.filter(t => !teamSkills.has(t.skill));
+
+  return {
+    payrollM,
+    capSpaceM,
+    positionGaps,
+    weakPositions,
+    missingSynergy
+  };
+}
+
+/**
+ * Return a crisp GM action tag for each player on the user's roster.
+ */
+export function getRosterActionTag(p: ScoredPlayer): { label: string; tone: "good" | "pos" | "neg" | "neu" } {
+  if (p.xBpm >= 3.0 && p.surplusValueM >= -5) return { label: "CORE", tone: "good" };
+  if (p.surplusValueM >= 5.0) return { label: "BARGAIN", tone: "pos" };
+  if (p.surplusValueM <= -10.0 && p.edgeVsOvr <= 0) return { label: "SHOP", tone: "neg" };
+  if (p.edgeVsOvr >= 1.5 && p.xBpm >= -0.5) return { label: "GEM", tone: "pos" };
+  if (p.surplusValueM <= -8.0) return { label: "OVERPAID", tone: "neg" };
+  return { label: "ROTATION", tone: "neu" };
+}
+
+/**
+ * Scan all other teams for salary-legal, AI-realistic (±5 OVR) 1-for-1 or N-for-1 trade targets
+ * that upgrade modeled xWins, Surplus Value, and/or fill team needs.
+ */
+export function findBestTradeTargets(
+  outgoing: ScoredPlayer[],
+  userTid: number,
+  allScored: ScoredPlayer[],
+  teams: BBGMTeam[],
+  teamPayrollM: number,
+  salaryCapM: number,
+  needs: TeamNeedsReport,
+  maxResults = 6
+): TradeSuggestion[] {
+  if (outgoing.length === 0) return [];
+  const teamMap = new Map(teams.map(t => [t.tid, t]));
+  const maxOutOvr = Math.max(...outgoing.map(p => p.ovr));
+  const missingSkillSet = new Set(needs.missingSynergy.map(s => s.skill));
+  const weakPosSet = new Set<string>(needs.weakPositions);
+
+  const candidates = allScored.filter(p => p.tid >= 0 && p.tid !== userTid);
+  const suggestions: TradeSuggestion[] = [];
+
+  for (const target of candidates) {
+    // Realistic AI window: target OVR shouldn't exceed our best outgoing asset by > 3 OVR
+    // (or > 5 OVR if we're sending multiple rotation players).
+    const maxOvrJump = outgoing.length > 1 ? 5 : 3;
+    const ovrDiff = target.ovr - maxOutOvr;
+    if (ovrDiff > maxOvrJump || ovrDiff < -8) continue;
+
+    const evalRes = evaluateTrade(outgoing, [target], teamPayrollM, salaryCapM);
+    if (!evalRes.salaryLegal) continue;
+    if (evalRes.netXWins <= 0.4 && evalRes.netSurplusM <= 3.0) continue;
+
+    const fillsNeed = weakPosSet.has(target.posGroup);
+    const addsSynergy = target.skills.filter(sk => missingSkillSet.has(sk));
+
+    // Composite GM attractiveness score: wins gain + surplus gain + need/synergy bonus.
+    const score =
+      evalRes.netXWins * 3.0 +
+      evalRes.netSurplusM * 0.35 +
+      (fillsNeed ? 2.5 : 0) +
+      addsSynergy.length * 2.0 -
+      Math.max(0, ovrDiff) * 0.8;
+
+    suggestions.push({
+      partnerTid: target.tid,
+      partnerAbbrev: teamMap.get(target.tid)?.abbrev ?? target.teamAbbrev,
+      target,
+      evalRes,
+      ovrDiff,
+      fillsNeed,
+      addsSynergy,
+      score: round2(score)
+    });
+  }
+
+  return suggestions.sort((a, b) => b.score - a.score).slice(0, maxResults);
+}
+
+/**
+ * Rank draft prospects by Model Draft Score vs. AI Consensus Rank (POT + OVR proxy) to flag steals.
+ */
+export function rankDraftBoard(
+  prospects: ScoredPlayer[],
+  needs: TeamNeedsReport
+): RankedDraftProspect[] {
+  if (prospects.length === 0) return [];
+  const weakPosSet = new Set<string>(needs.weakPositions);
+
+  // AI consensus proxy: BBGM AI drafts heavily on POT + OVR.
+  const byConsensus = prospects
+    .slice()
+    .sort((a, b) => (b.pot * 0.65 + b.ovr * 0.35) - (a.pot * 0.65 + a.ovr * 0.35));
+  const consensusMap = new Map<number, number>();
+  byConsensus.forEach((p, idx) => consensusMap.set(p.pid, idx + 1));
+
+  const byModel = prospects.slice().sort((a, b) => b.draftScore - a.draftScore);
+  return byModel.map((p, idx) => {
+    const modelRank = idx + 1;
+    const consensusRank = consensusMap.get(p.pid) ?? modelRank;
+    const stealDelta = consensusRank - modelRank;
+    let tier: RankedDraftProspect["tier"] = "Depth";
+    if (modelRank <= 5) tier = "Tier 1";
+    else if (modelRank <= 14) tier = "Tier 2";
+    else if (stealDelta >= 8) tier = "Sleeper";
+
+    return {
+      player: p,
+      modelRank,
+      consensusRank,
+      stealDelta,
+      tier,
+      fillsNeed: weakPosSet.has(p.posGroup)
+    };
+  });
 }
 
 function round1(v: number): number {
