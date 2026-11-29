@@ -525,6 +525,61 @@ model_results <- list(
 json_out_path <- file.path(output_dir, "model_results.json")
 write_json(model_results, json_out_path, auto_unbox = TRUE, pretty = TRUE)
 
+# ==============================================================================
+# EXPORT COMPACT MODEL WEIGHTS FOR BROWSER EXTENSION (extension/src/data/)
+# ==============================================================================
+ext_data_dir <- file.path(repo_root, "extension", "src", "data")
+dir.create(ext_data_dir, recursive = TRUE, showWarnings = FALSE)
+
+# Build per-group intercept + standardized Ridge beta lookup for BPM, OBPM, DBPM.
+group_weights <- list()
+for (gname in names(all_group_results)) {
+  gr <- all_group_results[[gname]]
+  group_weights[[gname]] <- list(
+    bpm  = list(intercept = round(gr$fit_bpm$intercept, 4),  beta = as.list(round(gr$fit_bpm$beta, 4))),
+    obpm = list(intercept = round(gr$fit_obpm$intercept, 4), beta = as.list(round(gr$fit_obpm$beta, 4))),
+    dbpm = list(intercept = round(gr$fit_dbpm$intercept, 4), beta = as.list(round(gr$fit_dbpm$beta, 4))),
+    cv_r2_bpm = round(gr$fit_bpm$cv_r2, 4)
+  )
+}
+
+skill_lookup <- list()
+for (sk in skill_effects) {
+  skill_lookup[[sk$skill]] <- list(
+    label     = sk$label,
+    bpm_lift  = sk$bpm_lift,
+    obpm_lift = sk$obpm_lift,
+    dbpm_lift = sk$dbpm_lift,
+    p_value   = sk$p_value
+  )
+}
+
+# League $/Win reference from 2024 salary cap (~$136M cap, ~41 replacement-to-avg wins across 30 teams -> ~$3.3M/win baseline).
+ext_weights <- list(
+  version      = "1.0.0",
+  generated_at = format(Sys.time(), "%Y-%m-%dT%H:%M:%SZ", tz = "UTC"),
+  seasons      = as.list(sort(unique(as.integer(games_all_dt$season)))),
+  rating_cols  = BBGM_RATING_COLS,
+  global_means = as.list(round(global_means, 3)),
+  global_sds   = as.list(round(global_sds, 3)),
+  ovr_baseline = list(
+    intercept = round(unname(coef(ovr_only_lm)[1]), 4),
+    slope     = round(unname(coef(ovr_only_lm)[2]), 4)
+  ),
+  group_weights = group_weights,
+  skill_premiums = skill_lookup,
+  economics = list(
+    replacement_bpm      = -2.0,
+    starter_minutes_82g  = 2400,
+    dollars_per_win_m    = 3.3,
+    min_salary_m         = 1.15,
+    default_salary_cap_m = 136.0
+  )
+)
+
+write_json(ext_weights, file.path(output_dir, "model_weights.json"), auto_unbox = TRUE, pretty = TRUE)
+write_json(ext_weights, file.path(ext_data_dir, "model_weights.json"), auto_unbox = TRUE, pretty = TRUE)
+
 cat("\n[MODEL] Modeling complete! Headline results:\n")
 cat(sprintf("  Game 10-fold CV (OVR baseline):  AUC = %.4f | Margin RMSE = %.2f | R2 = %.4f\n",
             game_cv_comparison$ovr_baseline$win_auc,

@@ -6,8 +6,8 @@ set shell := ["bash", "-euo", "pipefail", "-c"]
 default:
     @just --list
 
-# Run full pipeline: ETL -> Statistical Modeling -> Dashboard
-all: etl model dashboard
+# Run full pipeline: ETL -> Statistical Modeling -> Dashboard -> Extension
+all: etl model dashboard extension
 
 # 1. Ingest BBGM export and rebuild clean_data/BBGM.duckdb + analytical views
 etl input="data/BBGM.RDS":
@@ -20,6 +20,10 @@ model:
 # 3. Build self-contained visual dashboard & half-page executive report
 dashboard:
     Rscript R/03_build_dashboard.R
+
+# 4. Typecheck, build, and test the Manifest V3 browser extension
+extension:
+    cd extension && pnpm run typecheck && pnpm run build && pnpm test
 
 # Serve the dashboard locally on port 8787
 serve port="8787":

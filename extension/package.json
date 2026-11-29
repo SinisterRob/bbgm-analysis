@@ -1,0 +1,17 @@
+{
+  "name": "bbgm-gm-copilot",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Manifest V3 browser extension for Basketball GM: modeled impact per dollar, Free Agent optimizer, Draft Board, and Trade Lab.",
+  "type": "module",
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "build": "node build.mjs",
+    "test": "node --test dist-tests/scoring.test.mjs"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "esbuild": "^0.25.0",
+    "typescript": "^5.8.0"
+  }
+}

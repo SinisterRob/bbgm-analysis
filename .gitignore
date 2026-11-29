@@ -1,5 +1,7 @@
 *.wal
 clean_data/staging/
+extension/node_modules/
+extension/dist-tests/
 .Rhistory
 .RData
 .Rproj.user/

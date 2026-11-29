@@ -1,0 +1,23 @@
+{
+  "manifest_version": 3,
+  "name": "BBGM GM Copilot — Impact per Dollar & Trade/Draft Lab",
+  "version": "1.0.0",
+  "description": "Scores live Basketball GM players using positional Ridge models: xBPM, xWins/$M, Free Agent surplus value, Draft Board, and Trade Analyzer.",
+  "action": {
+    "default_title": "BBGM GM Copilot",
+    "default_popup": "popup.html"
+  },
+  "content_scripts": [
+    {
+      "matches": ["https://play.basketball-gm.com/*"],
+      "js": ["content.js"],
+      "run_at": "document_idle"
+    }
+  ],
+  "browser_specific_settings": {
+    "gecko": {
+      "id": "bbgm-gm-copilot@sinisterrob.github.io",
+      "strict_min_version": "109.0"
+    }
+  }
+}

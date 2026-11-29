@@ -38,7 +38,24 @@ You can also open `dashboard/index.html` directly in any browser (no server requ
 3. **Nonlinearity (`mgcv` GAM) & Skill-Tag Synergy** — Smooth partial-effect curves testing linear vs. diminishing/threshold returns across key ratings, plus OVR- and position-adjusted `BPM` premiums for BBGM synergy tags (`B`, `Ps`, `V`, `R`, `Dp`, `Po`, `A`, `Di`, `3`).
 4. **Team Expected Wins & Value-Over-OVR Scouting** — Out-of-fold model expected wins (`xWins`) vs. actual wins and Pythagorean wins for all 30 teams, plus Hidden Gems and Overrated `OVR` player profiles.
 
+## Browser Extension (BBGM GM Copilot)
+
+`extension/` contains a TypeScript **Manifest V3** browser extension for [play.basketball-gm.com](https://play.basketball-gm.com) that reads your active league's local `IndexedDB` (read-only) and scores players using the positional Ridge weights exported by `R/02_statistical_modeling.R`.
+
+- **Roster:** Projected top-10 `xWins`, payroll vs. cap, contract Surplus Value (`$M`), and `Edge vs. OVR`.
+- **Free Agents:** Ranks free agents by Surplus Value (`$M`), `xWins / $10M`, `xBPM`, or `Edge vs. OVR` with position & max-ask filters.
+- **Draft Board:** Scores draft prospects (`tid = -2`) on modeled `xBPM`, age/potential upside, and linear-scaling core (`hgt`, `oiq`, `diq`, `reb`).
+- **Trade Lab:** Interactive multi-player trade evaluator computing **Net Δ xWins**, **Net Δ xBPM**, **Net Δ Salary**, and **Net Surplus ($M)**.
+
+```bash
+# Typecheck, bundle into extension/dist/, and run unit tests
+just extension
+```
+
+To install locally in **Chrome / Brave / Edge**: open `chrome://extensions`, enable **Developer mode**, click **Load unpacked**, and select `extension/dist/`. In **Firefox**: open `about:debugging#/runtime/this-firefox` → **Load Temporary Add-on** → select `extension/dist/manifest.json`.
+
 ## Dashboard & Half-Page Report
+
 
 `dashboard/index.html` includes two modes (persisted in URL hash):
 - **Visual Dashboard**: Interactive position & metric filters (`BPM` / `OBPM` / `DBPM` / `WS/48`), game-level margin drivers + 10-fold CV table, GAM nonlinearity explorer, skill-tag synergy table, team `xWins` scatter plot, and Hidden Gems / Overrated `OVR` scout tables.
