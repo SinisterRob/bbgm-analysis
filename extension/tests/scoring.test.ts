@@ -12,7 +12,15 @@ import {
   scorePlayer
 } from "../src/scoring";
 import { buildTradeScratchpad, resolveSeasonAttr } from "../src/bbgm_idb";
-import type { BBGMPlayer, BBGMTeam, ModelWeights } from "../src/types";
+import {
+  PRIOR_ACCEPTANCE_WEIGHTS,
+  extractTradeFeatures,
+  fitOnlineAcceptanceModel,
+  optimizePartnerTradePackages,
+  predictAcceptance,
+  scoreDraftPicks
+} from "../src/acceptance_model";
+import type { BBGMDraftPick, BBGMPlayer, BBGMTeam, ModelWeights, TradeTrainingExample } from "../src/types";
 
 const weights = weightsJson as unknown as ModelWeights;
 const teams = new Map<number, BBGMTeam>([
@@ -180,13 +188,79 @@ test("resolveSeasonAttr resolves scalar, BBGM timeline arrays, and userTids arra
 });
 
 test("buildTradeScratchpad formats BBGM rid=0 trade proposal cleanly", () => {
-  const scratch = buildTradeScratchpad(7, 22, [101, 102], [205]);
+  const scratch = buildTradeScratchpad(7, 22, [101, 102], [205], [12], [34]);
   assert.equal(scratch.rid, 0);
   assert.equal(scratch.teams.length, 2);
   assert.deepEqual(scratch.teams[0], {
-    tid: 7, pids: [101, 102], pidsExcluded: [], dpids: [], dpidsExcluded: []
+    tid: 7, pids: [101, 102], pidsExcluded: [], dpids: [12], dpidsExcluded: []
   });
   assert.deepEqual(scratch.teams[1], {
-    tid: 22, pids: [205], pidsExcluded: [], dpids: [], dpidsExcluded: []
+    tid: 22, pids: [205], pidsExcluded: [], dpids: [34], dpidsExcluded: []
   });
+});
+
+test("scoreDraftPicks values 1st-round picks above 2nd-round picks and discounts future years", () => {
+  const s0 = scorePlayer(starPG, 2024, weights, teams, true)!;
+  const s1 = scorePlayer(overpaidBench, 2024, weights, teams, true)!;
+  const picks: BBGMDraftPick[] = [
+    { dpid: 1, tid: 1, originalTid: 1, round: 1, season: 2024 },
+    { dpid: 2, tid: 1, originalTid: 1, round: 2, season: 2024 },
+    { dpid: 3, tid: 1, originalTid: 1, round: 1, season: 2026 }
+  ];
+  const scored = scoreDraftPicks(picks, 2024, [s0, s1], Array.from(teams.values()));
+  const r1Now = scored.find(p => p.dpid === 1)!;
+  const r2Now = scored.find(p => p.dpid === 2)!;
+  const r1Fut = scored.find(p => p.dpid === 3)!;
+  assert.ok(r1Now.aiValue > r2Now.aiValue);
+  assert.ok(r1Now.modelXWins > r2Now.modelXWins);
+  assert.ok(r1Now.aiValue > r1Fut.aiValue);
+});
+
+test("fitOnlineAcceptanceModel calibrates live from logged accepted/rejected outcomes", () => {
+  const baseFeatures = { aiValueDelta: 2, salaryReliefM: 0, netOvrDelta: 0, assetCountGap: 0 };
+  const pPrior = predictAcceptance(baseFeatures, PRIOR_ACCEPTANCE_WEIGHTS, true);
+
+  const rejectedExamples: TradeTrainingExample[] = Array.from({ length: 8 }, (_, i) => ({
+    timestamp: `2026-01-0${i + 1}`,
+    season: 2024,
+    partnerAbbrev: "BOS",
+    outgoingNames: ["A"],
+    incomingNames: ["B"],
+    outcome: "rejected",
+    accepted: 0,
+    features: baseFeatures,
+    netXWins: 2,
+    netSurplusM: 5,
+    salaryLegal: true
+  }));
+  const fittedStrict = fitOnlineAcceptanceModel(rejectedExamples);
+  const pAfterRejects = predictAcceptance(baseFeatures, fittedStrict, true);
+  assert.ok(pAfterRejects < pPrior, `Expected P(Accept) to drop after rejections (${pAfterRejects} vs ${pPrior})`);
+  assert.equal(fittedStrict.nSamples, 8);
+  assert.equal(predictAcceptance(baseFeatures, fittedStrict, false), 0);
+});
+
+test("optimizePartnerTradePackages finds legal multi-for-multi + picks deal with positive EV", () => {
+  const outBad = scorePlayer(overpaidBench, 2024, weights, teams, true)!; // tid=1, $32M
+  const targetGem = scorePlayer({ ...cheapGemWing, tid: 0, pid: 301 }, 2024, weights, teams, true)!; // tid=0, $4.5M
+  const partnerFiller = scorePlayer({
+    ...overpaidBench, tid: 0, pid: 302, firstName: "Filler", lastName: "Vet",
+    contract: { amount: 22000, exp: 2025 }
+  }, 2024, weights, teams, true)!; // tid=0, $22M filler to satisfy cap matching!
+
+  const allScored = [outBad, targetGem, partnerFiller];
+  const picks: BBGMDraftPick[] = [
+    { dpid: 10, tid: 1, originalTid: 1, round: 1, season: 2024 },
+    { dpid: 11, tid: 0, originalTid: 0, round: 2, season: 2024 }
+  ];
+  const scoredPicks = scoreDraftPicks(picks, 2024, allScored, Array.from(teams.values()));
+  const pkgs = optimizePartnerTradePackages(
+    1, 0, new Set([outBad.pid]), new Set([targetGem.pid]),
+    allScored, scoredPicks, Array.from(teams.values()), 136, PRIOR_ACCEPTANCE_WEIGHTS
+  );
+  assert.ok(pkgs.length >= 1, "Optimizer should construct a legal multi-player package");
+  assert.equal(pkgs[0]?.evalRes.salaryLegal, true);
+  assert.ok((pkgs[0]?.expectedValue ?? 0) > 0);
+  const feats = extractTradeFeatures(pkgs[0]!.outgoingPlayers, pkgs[0]!.incomingPlayers, pkgs[0]!.outgoingPicks, pkgs[0]!.incomingPicks);
+  assert.ok(Number.isFinite(feats.aiValueDelta));
 });

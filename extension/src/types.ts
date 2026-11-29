@@ -59,6 +59,29 @@ export interface BBGMTeam {
   did?: number;
 }
 
+export interface BBGMDraftPick {
+  dpid: number;
+  tid: number;
+  originalTid: number;
+  round: number;
+  pick?: number;
+  season: number;
+}
+
+export interface ScoredDraftPick {
+  dpid: number;
+  tid: number;
+  originalTid: number;
+  originalAbbrev: string;
+  round: number;
+  season: number;
+  label: string;
+  projectedSlot: number;
+  modelXWins: number;
+  modelSurplusM: number;
+  aiValue: number;
+}
+
 export interface ActiveTradeState {
   teams: Array<{
     tid: number;
@@ -75,6 +98,7 @@ export interface LeagueSnapshot {
   salaryCapM: number;
   teams: BBGMTeam[];
   players: BBGMPlayer[];
+  draftPicks?: BBGMDraftPick[];
   activeTrade?: ActiveTradeState | null;
 }
 
@@ -169,6 +193,52 @@ export interface TradeEvaluation {
   verdict: "Strong Win" | "Slight Win" | "Fair Value" | "Slight Overpay" | "Heavy Overpay";
 }
 
+export interface TradeFeatures {
+  aiValueDelta: number;      // AI value given - AI value received (positive favors partner)
+  salaryReliefM: number;     // Salary partner dumps (inSalaryM - outSalaryM)
+  netOvrDelta: number;       // Best/sum OVR given - received
+  assetCountGap: number;     // outgoing assets - incoming assets (AI penalizes roster-crunch dumps)
+}
+
+export interface TradeTrainingExample {
+  timestamp: string;
+  season: number;
+  partnerAbbrev: string;
+  outgoingNames: string[];
+  incomingNames: string[];
+  outcome: "accepted" | "rejected" | "countered";
+  accepted: 0 | 1;
+  features: TradeFeatures;
+  netXWins: number;
+  netSurplusM: number;
+  salaryLegal: boolean;
+}
+
+export interface AcceptanceModelWeights {
+  intercept: number;
+  wAiValueDelta: number;
+  wSalaryReliefM: number;
+  wNetOvrDelta: number;
+  wAssetCountGap: number;
+  nSamples: number;
+  trainAcc: number | null;
+}
+
+export interface OptimizedTradeProposal {
+  partnerTid: number;
+  partnerAbbrev: string;
+  outgoingPlayers: ScoredPlayer[];
+  incomingPlayers: ScoredPlayer[];
+  outgoingPicks: ScoredDraftPick[];
+  incomingPicks: ScoredDraftPick[];
+  evalRes: TradeEvaluation;
+  pAccept: number;
+  totalNetXWins: number;
+  totalNetSurplusM: number;
+  expectedValue: number; // pAccept * (totalNetXWins * 3.0 + totalNetSurplusM * 0.35)
+  summary: string;
+}
+
 export interface LoggedTrade {
   timestamp: string;
   season: number;
@@ -181,6 +251,8 @@ export interface LoggedTrade {
   netSurplusM: number;
   salaryLegal: boolean;
   verdict: TradeEvaluation["verdict"];
+  outcome?: "accepted" | "rejected" | "countered" | "saved";
+  pAccept?: number;
 }
 
 export interface PositionGap {

@@ -1,7 +1,7 @@
 // extension/src/bbgm_idb.ts
 // Read-only IndexedDB reader for live leagues on https://play.basketball-gm.com/
 
-import type { ActiveTradeState, BBGMPlayer, BBGMTeam, LeagueSnapshot } from "./types";
+import type { ActiveTradeState, BBGMDraftPick, BBGMPlayer, BBGMTeam, LeagueSnapshot } from "./types";
 
 function openDbReadOnly(name: string): Promise<IDBDatabase> {
   return new Promise((resolve, reject) => {
@@ -23,20 +23,22 @@ export function buildTradeScratchpad(
   userTid: number,
   partnerTid: number,
   outgoingPids: number[],
-  incomingPids: number[]
+  incomingPids: number[],
+  outgoingDpids: number[] = [],
+  incomingDpids: number[] = []
 ): BBGMTradeScratchpad {
   return {
     rid: 0,
     teams: [
-      { tid: userTid, pids: [...outgoingPids], pidsExcluded: [], dpids: [], dpidsExcluded: [] },
-      { tid: partnerTid, pids: [...incomingPids], pidsExcluded: [], dpids: [], dpidsExcluded: [] }
+      { tid: userTid, pids: [...outgoingPids], pidsExcluded: [], dpids: [...outgoingDpids], dpidsExcluded: [] },
+      { tid: partnerTid, pids: [...incomingPids], pidsExcluded: [], dpids: [...incomingDpids], dpidsExcluded: [] }
     ]
   };
 }
 
 /**
- * Write an unsent trade proposal into BBGM's `trade` scratchpad store (`rid: 0`)
- * so opening `/l/<lid>/trade` pre-populates the exact teams & players for you to propose.
+ * Write an unsent trade proposal (players + draft picks) into BBGM's `trade` scratchpad store (`rid: 0`)
+ * so opening `/l/<lid>/trade` pre-populates the exact teams, players, and picks for you to propose.
  * Does NOT execute the trade or modify rosters.
  */
 export async function stageTradeInBBGM(
@@ -44,14 +46,18 @@ export async function stageTradeInBBGM(
   userTid: number,
   partnerTid: number,
   outgoingPids: number[],
-  incomingPids: number[]
+  incomingPids: number[],
+  outgoingDpids: number[] = [],
+  incomingDpids: number[] = []
 ): Promise<void> {
   const db = await openDbReadOnly(`league${leagueId}`);
   try {
     if (!db.objectStoreNames.contains("trade")) {
       throw new Error("BBGM trade store not found in this league database.");
     }
-    const payload = buildTradeScratchpad(userTid, partnerTid, outgoingPids, incomingPids);
+    const payload = buildTradeScratchpad(
+      userTid, partnerTid, outgoingPids, incomingPids, outgoingDpids, incomingDpids
+    );
     await new Promise<void>((resolve, reject) => {
       const tx = db.transaction("trade", "readwrite");
       tx.oncomplete = () => resolve();
@@ -188,11 +194,12 @@ export async function readActiveBBGMLeague(): Promise<LeagueSnapshot> {
   const dbName = `league${lid}`;
   const db = await openDbReadOnly(dbName);
   try {
-    const [players, teams, gameAttrsRaw, tradeRows] = await Promise.all([
+    const [players, teams, gameAttrsRaw, tradeRows, draftPicks] = await Promise.all([
       readAllFromStore<BBGMPlayer>(db, "players"),
       readAllFromStore<BBGMTeam>(db, "teams"),
       readAllFromStore<{ key: string; value: unknown }>(db, "gameAttributes"),
-      readAllFromStore<{ rid?: number; teams?: Array<{ tid: number; pids?: number[]; dpids?: number[] }> }>(db, "trade")
+      readAllFromStore<{ rid?: number; teams?: Array<{ tid: number; pids?: number[]; dpids?: number[] }> }>(db, "trade"),
+      readAllFromStore<BBGMDraftPick>(db, "draftPicks")
     ]);
 
     const tradeRec = tradeRows.find(r => r.rid === 0) ?? tradeRows[0];
@@ -234,6 +241,7 @@ export async function readActiveBBGMLeague(): Promise<LeagueSnapshot> {
       salaryCapM: Math.round((salaryCapRaw / 1000) * 10) / 10,
       teams,
       players: relevantPlayers,
+      draftPicks: draftPicks.filter(dp => dp.season >= season),
       activeTrade
     };
   } finally {
