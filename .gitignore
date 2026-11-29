@@ -1,1 +1,5 @@
 *.wal
+clean_data/staging/
+.Rhistory
+.RData
+.Rproj.user/

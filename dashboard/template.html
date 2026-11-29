@@ -1,0 +1,1193 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>BBGM Analytics — Attribute Drivers &amp; Scouting Report</title>
+  <style>
+    :root {
+      /* Court-side quantitative scouting sheet palette */
+      --bg: #f6f4ef;
+      --surface: #ffffff;
+      --surface-alt: #f0ece3;
+      --border: #d9d2c5;
+      --border-strong: #bdb4a3;
+      --ink: #181c22;
+      --ink-muted: #4c535f;
+      --ink-subtle: #666e7a;
+
+      /* Semantic accent roles */
+      --accent: #c45a1a;        /* Hardwood amber — primary win / offensive lift */
+      --accent-soft: #f7e6da;
+      --defense: #1c6b72;       /* Slate teal — defensive lift */
+      --defense-soft: #dff0f1;
+      --negative: #b23838;      /* Muted crimson — negative / overrated */
+      --negative-soft: #f9e4e4;
+      --physical: #2d5a88;      /* Steel blue — physical attributes */
+      --shooting: #c45a1a;      /* Amber — shooting attributes */
+      --skill: #2f6f4e;         /* Forest — skill & IQ attributes */
+
+      /* Typography & rhythm */
+      --font-sans: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      --font-mono: "JetBrains Mono", "Fira Code", ui-monospace, SFMono-Regular, Menlo, monospace;
+      --radius: 6px;
+      --space-1: 4px;
+      --space-2: 8px;
+      --space-3: 12px;
+      --space-4: 16px;
+      --space-5: 24px;
+    }
+
+    *, *::before, *::after { box-sizing: border-box; }
+
+    body {
+      margin: 0;
+      background: var(--bg);
+      color: var(--ink);
+      font-family: var(--font-sans);
+      font-size: 14px;
+      line-height: 1.45;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    a { color: var(--accent); text-decoration: none; }
+    a:hover { text-decoration: underline; }
+
+    button {
+      font: inherit;
+      cursor: pointer;
+      color: inherit;
+    }
+
+    button:focus-visible, select:focus-visible, a:focus-visible {
+      outline: 2px solid var(--accent);
+      outline-offset: 2px;
+    }
+
+    .num {
+      font-family: var(--font-mono);
+      font-variant-numeric: tabular-nums;
+      text-align: right;
+    }
+
+    .container {
+      max-width: 1280px;
+      margin: 0 auto;
+      padding: var(--space-4);
+    }
+
+    /* Top bar */
+    .topbar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: var(--space-3);
+      padding-bottom: var(--space-3);
+      border-bottom: 2px solid var(--ink);
+      margin-bottom: var(--space-4);
+    }
+
+    .brand h1 {
+      margin: 0;
+      font-size: 1.25rem;
+      letter-spacing: -0.02em;
+      font-weight: 700;
+    }
+
+    .brand p {
+      margin: 2px 0 0;
+      color: var(--ink-muted);
+      font-size: 0.85rem;
+    }
+
+    .view-controls {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: var(--space-2);
+    }
+
+    .segmented {
+      display: inline-flex;
+      background: var(--surface-alt);
+      border: 1px solid var(--border-strong);
+      border-radius: var(--radius);
+      padding: 2px;
+    }
+
+    .segmented button {
+      border: 0;
+      background: transparent;
+      padding: 6px 12px;
+      border-radius: 4px;
+      font-size: 0.85rem;
+      font-weight: 600;
+      color: var(--ink-muted);
+      min-height: 30px;
+      transition: background 150ms ease, color 150ms ease;
+    }
+
+    .segmented button[aria-pressed="true"] {
+      background: var(--ink);
+      color: #ffffff;
+    }
+
+    .btn-outline {
+      border: 1px solid var(--border-strong);
+      background: var(--surface);
+      padding: 6px 12px;
+      border-radius: var(--radius);
+      font-size: 0.85rem;
+      font-weight: 600;
+      min-height: 34px;
+    }
+    .btn-outline:hover { background: var(--surface-alt); }
+
+    /* KPI Strip */
+    .kpi-strip {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+      gap: var(--space-2);
+      margin-bottom: var(--space-4);
+    }
+
+    .kpi {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 10px 12px;
+    }
+
+    .kpi-label {
+      font-size: 0.72rem;
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+      color: var(--ink-subtle);
+      font-weight: 600;
+    }
+
+    .kpi-value {
+      font-family: var(--font-mono);
+      font-variant-numeric: tabular-nums;
+      font-size: 1.25rem;
+      font-weight: 700;
+      margin-top: 2px;
+    }
+
+    .kpi-sub {
+      font-size: 0.75rem;
+      color: var(--ink-muted);
+      margin-top: 2px;
+    }
+
+    /* Panels & layout */
+    .grid-2 {
+      display: grid;
+      grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr);
+      gap: var(--space-4);
+      margin-bottom: var(--space-4);
+    }
+
+    .grid-equal {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: var(--space-4);
+      margin-bottom: var(--space-4);
+    }
+
+    .panel {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: var(--space-4);
+      min-width: 0;
+    }
+
+    .panel-header {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: baseline;
+      justify-content: space-between;
+      gap: var(--space-2);
+      margin-bottom: var(--space-3);
+      padding-bottom: var(--space-2);
+      border-bottom: 1px solid var(--border);
+    }
+
+    .panel-header h2 {
+      margin: 0;
+      font-size: 1rem;
+      font-weight: 700;
+      letter-spacing: -0.01em;
+    }
+
+    .panel-meta {
+      font-size: 0.78rem;
+      color: var(--ink-muted);
+      font-family: var(--font-mono);
+    }
+
+    .controls-row {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: var(--space-2);
+      margin-bottom: var(--space-3);
+    }
+
+    .pill-group {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 4px;
+    }
+
+    .pill {
+      border: 1px solid var(--border-strong);
+      background: var(--surface);
+      padding: 4px 10px;
+      border-radius: 4px;
+      font-size: 0.8rem;
+      font-weight: 600;
+      color: var(--ink-muted);
+      min-height: 28px;
+    }
+
+    .pill[aria-pressed="true"] {
+      background: var(--accent);
+      border-color: var(--accent);
+      color: #ffffff;
+    }
+
+    .pill-alt[aria-pressed="true"] {
+      background: var(--ink);
+      border-color: var(--ink);
+      color: #ffffff;
+    }
+
+    /* Legend */
+    .legend {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 12px;
+      font-size: 0.76rem;
+      color: var(--ink-muted);
+      margin-bottom: var(--space-2);
+    }
+
+    .legend-item {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+    }
+
+    .swatch {
+      width: 10px;
+      height: 10px;
+      border-radius: 2px;
+      display: inline-block;
+    }
+
+    /* Tables */
+    .table-wrap {
+      overflow-x: auto;
+      max-width: 100%;
+    }
+
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 0.82rem;
+    }
+
+    th {
+      text-align: left;
+      font-weight: 700;
+      font-size: 0.74rem;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      color: var(--ink-subtle);
+      padding: 6px 8px;
+      border-bottom: 1.5px solid var(--border-strong);
+      white-space: nowrap;
+    }
+
+    th.num { text-align: right; }
+
+    td {
+      padding: 6px 8px;
+      border-bottom: 1px solid var(--surface-alt);
+      vertical-align: middle;
+    }
+
+    tbody tr:hover { background: var(--bg); }
+
+    .badge {
+      display: inline-block;
+      padding: 1px 6px;
+      border-radius: 3px;
+      font-size: 0.72rem;
+      font-weight: 700;
+      font-family: var(--font-mono);
+    }
+
+    .badge-pos { background: var(--accent-soft); color: var(--accent); }
+    .badge-def { background: var(--defense-soft); color: var(--defense); }
+    .badge-neg { background: var(--negative-soft); color: var(--negative); }
+    .badge-neu { background: var(--surface-alt); color: var(--ink-muted); }
+
+    .pos-val { color: var(--accent); font-weight: 700; }
+    .def-val { color: var(--defense); font-weight: 700; }
+    .neg-val { color: var(--negative); font-weight: 700; }
+
+    /* SVG charts */
+    .chart-box {
+      width: 100%;
+      overflow: hidden;
+    }
+
+    .chart-box svg {
+      display: block;
+      width: 100%;
+      height: auto;
+    }
+
+    .tooltip {
+      position: fixed;
+      pointer-events: none;
+      background: var(--ink);
+      color: #ffffff;
+      padding: 6px 10px;
+      border-radius: 4px;
+      font-size: 0.78rem;
+      line-height: 1.35;
+      z-index: 1000;
+      opacity: 0;
+      transition: opacity 120ms ease;
+      max-width: 260px;
+      box-shadow: 0 4px 12px rgba(0,0,0,0.18);
+    }
+
+    /* =====================================================================
+       HALF-PAGE EXECUTIVE REPORT VIEW (Compact, 1-frame / printable brief)
+       ===================================================================== */
+    .hidden { display: none !important; }
+
+    .report-sheet {
+      max-width: 1040px;
+      margin: 0 auto;
+      background: var(--surface);
+      border: 1.5px solid var(--ink);
+      border-radius: var(--radius);
+      padding: 16px 20px;
+    }
+
+    .report-head {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      align-items: baseline;
+      gap: 8px;
+      border-bottom: 2px solid var(--ink);
+      padding-bottom: 8px;
+      margin-bottom: 12px;
+    }
+
+    .report-head h2 {
+      margin: 0;
+      font-size: 1.1rem;
+      letter-spacing: -0.02em;
+    }
+
+    .report-kpis {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 14px;
+      font-family: var(--font-mono);
+      font-size: 0.78rem;
+      color: var(--ink-muted);
+    }
+
+    .report-kpis strong { color: var(--ink); }
+
+    .report-grid {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) minmax(0, 1.35fr) minmax(0, 1fr);
+      gap: 16px;
+    }
+
+    .report-col h3 {
+      margin: 0 0 6px;
+      font-size: 0.8rem;
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+      color: var(--accent);
+      border-bottom: 1px solid var(--border);
+      padding-bottom: 4px;
+    }
+
+    .mini-bar-row {
+      display: grid;
+      grid-template-columns: 96px 1fr 48px;
+      align-items: center;
+      gap: 6px;
+      margin-bottom: 5px;
+      font-size: 0.78rem;
+    }
+
+    .mini-track {
+      height: 10px;
+      background: var(--surface-alt);
+      border-radius: 2px;
+      overflow: hidden;
+    }
+
+    .mini-fill {
+      height: 100%;
+      background: var(--accent);
+    }
+
+    .report-note {
+      margin: 10px 0 0;
+      padding-top: 8px;
+      border-top: 1px solid var(--border);
+      font-size: 0.76rem;
+      color: var(--ink-muted);
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      gap: 8px;
+    }
+
+    .compact-table td, .compact-table th {
+      padding: 4px 5px;
+      font-size: 0.75rem;
+    }
+
+    @media (max-width: 960px) {
+      .grid-2, .grid-equal, .report-grid {
+        grid-template-columns: 1fr;
+      }
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      * { transition: none !important; }
+    }
+
+    @media print {
+      body { background: #ffffff; font-size: 11px; }
+      .topbar, #dashboard-view, .no-print { display: none !important; }
+      #report-view { display: block !important; }
+      .container { padding: 0; max-width: none; }
+      .report-sheet { border: 1px solid #000; padding: 12px 14px; }
+      .report-grid { grid-template-columns: 1fr 1.35fr 1fr; gap: 12px; }
+    }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <header class="topbar">
+      <div class="brand">
+        <h1>BBGM Win-Driver Analytics</h1>
+        <p id="subtitle-line">Season 2024 &middot; Player Ratings &rarr; Team Wins &middot; Ridge &amp; GAM Scouting Sheet</p>
+      </div>
+      <div class="view-controls">
+        <div class="segmented" role="group" aria-label="View mode">
+          <button id="btn-view-dashboard" type="button" aria-pressed="true">Visual Dashboard</button>
+          <button id="btn-view-report" type="button" aria-pressed="false">Half-Page Report</button>
+        </div>
+        <button id="btn-print" type="button" class="btn-outline">Print Report</button>
+      </div>
+    </header>
+
+    <!-- ================================================================
+         VIEW 1: INTERACTIVE VISUAL DASHBOARD
+         ================================================================ -->
+    <main id="dashboard-view">
+      <section class="kpi-strip" id="kpi-strip" aria-label="Headline model metrics"></section>
+
+      <!-- Row 1: Positional Attribute Drivers + Game-Level Win Drivers -->
+      <div class="grid-2">
+        <section class="panel" aria-labelledby="h-pos-drivers">
+          <div class="panel-header">
+            <h2 id="h-pos-drivers">Positional Attribute Importance</h2>
+            <span class="panel-meta" id="pos-model-meta"></span>
+          </div>
+          <div class="controls-row">
+            <div class="pill-group" id="pos-tabs" role="group" aria-label="Position filter"></div>
+            <div class="pill-group" id="metric-tabs" role="group" aria-label="Impact metric"></div>
+          </div>
+          <div class="legend">
+            <span class="legend-item"><span class="swatch" style="background:var(--physical)"></span>Physical</span>
+            <span class="legend-item"><span class="swatch" style="background:var(--shooting)"></span>Shooting</span>
+            <span class="legend-item"><span class="swatch" style="background:var(--skill)"></span>Skill &amp; IQ</span>
+            <span class="legend-item"><span class="swatch" style="background:var(--negative)"></span>Negative effect</span>
+            <span class="legend-item">&mdash; 95% bootstrap CI</span>
+          </div>
+          <div class="chart-box" id="chart-pos-bars"></div>
+        </section>
+
+        <section class="panel" aria-labelledby="h-game-drivers">
+          <div class="panel-header">
+            <h2 id="h-game-drivers">Game-Level Margin Drivers (Team Diff)</h2>
+            <span class="panel-meta" id="game-model-meta"></span>
+          </div>
+          <div class="chart-box" id="chart-game-bars"></div>
+          <div class="table-wrap" style="margin-top: 12px;">
+            <table aria-label="10-fold cross-validation model comparison">
+              <thead>
+                <tr>
+                  <th scope="col">10-Fold CV Model</th>
+                  <th scope="col" class="num">Win AUC</th>
+                  <th scope="col" class="num">Acc</th>
+                  <th scope="col" class="num">RMSE</th>
+                  <th scope="col" class="num">R&sup2;</th>
+                </tr>
+              </thead>
+              <tbody id="tbl-cv-compare"></tbody>
+            </table>
+          </div>
+        </section>
+      </div>
+
+      <!-- Row 2: Nonlinearity Curves (GAM) + Skill Tag Synergy -->
+      <div class="grid-equal">
+        <section class="panel" aria-labelledby="h-gam">
+          <div class="panel-header">
+            <h2 id="h-gam">Nonlinearity &amp; Diminishing Returns (GAM)</h2>
+            <span class="panel-meta" id="gam-meta"></span>
+          </div>
+          <div class="controls-row">
+            <div class="pill-group" id="gam-tabs" role="group" aria-label="Select attribute curve"></div>
+          </div>
+          <div class="chart-box" id="chart-gam-curve"></div>
+        </section>
+
+        <section class="panel" aria-labelledby="h-skills">
+          <div class="panel-header">
+            <h2 id="h-skills">BBGM Skill-Tag Synergy Premiums</h2>
+            <span class="panel-meta">Controlling for OVR + Position</span>
+          </div>
+          <div class="table-wrap">
+            <table aria-label="Skill tag BPM lift controlling for OVR">
+              <thead>
+                <tr>
+                  <th scope="col">Skill Tag</th>
+                  <th scope="col" class="num">n</th>
+                  <th scope="col" class="num">BPM Lift</th>
+                  <th scope="col" class="num">OBPM</th>
+                  <th scope="col" class="num">DBPM</th>
+                  <th scope="col" class="num">p-val</th>
+                </tr>
+              </thead>
+              <tbody id="tbl-skills"></tbody>
+            </table>
+          </div>
+        </section>
+      </div>
+
+      <!-- Row 3: Team Expected vs Actual Wins + Hidden Gems / Overrated -->
+      <div class="grid-equal">
+        <section class="panel" aria-labelledby="h-teams">
+          <div class="panel-header">
+            <h2 id="h-teams">Team Expected Wins (xWins) vs. Actual Wins</h2>
+            <span class="panel-meta">Out-of-fold Ridge game probabilities</span>
+          </div>
+          <div class="chart-box" id="chart-team-scatter"></div>
+        </section>
+
+        <section class="panel" aria-labelledby="h-gems">
+          <div class="panel-header">
+            <h2 id="h-gems">Roster Value Efficiency (Model vs. OVR)</h2>
+            <div class="pill-group" id="player-list-tabs" role="group" aria-label="Player list view">
+              <button type="button" class="pill pill-alt" data-list="gems" aria-pressed="true">Hidden Gems</button>
+              <button type="button" class="pill pill-alt" data-list="overrated" aria-pressed="false">Overrated OVR</button>
+            </div>
+          </div>
+          <div class="table-wrap">
+            <table aria-label="Player model BPM edge versus OVR expectation">
+              <thead>
+                <tr>
+                  <th scope="col">Player</th>
+                  <th scope="col">Pos</th>
+                  <th scope="col" class="num">OVR</th>
+                  <th scope="col" class="num">BPM</th>
+                  <th scope="col" class="num">Pred</th>
+                  <th scope="col" class="num">Edge</th>
+                  <th scope="col">Skills</th>
+                </tr>
+              </thead>
+              <tbody id="tbl-players"></tbody>
+            </table>
+          </div>
+        </section>
+      </div>
+    </main>
+
+    <!-- ================================================================
+         VIEW 2: HALF-PAGE EXECUTIVE REPORT (Compact / Print-Ready)
+         ================================================================ -->
+    <section id="report-view" class="hidden" aria-label="Half-page executive scouting report">
+      <article class="report-sheet">
+        <div class="report-head">
+          <h2>BBGM Half-Page Scouting Brief &mdash; What Attributes Actually Win Games</h2>
+          <div class="report-kpis" id="report-kpis"></div>
+        </div>
+        <div class="report-grid">
+          <div class="report-col">
+            <h3>1. Top Game-Margin Drivers</h3>
+            <div id="report-game-bars"></div>
+            <div style="margin-top:8px; font-size:0.75rem; color:var(--ink-muted);" id="report-game-note"></div>
+          </div>
+          <div class="report-col">
+            <h3>2. Positional Blueprint (Top BPM Drivers)</h3>
+            <table class="compact-table" aria-label="Positional top 3 attribute drivers">
+              <thead>
+                <tr>
+                  <th scope="col">Pos</th>
+                  <th scope="col">Top 3 Drivers (+BPM / SD)</th>
+                  <th scope="col" class="num">R&sup2;</th>
+                </tr>
+              </thead>
+              <tbody id="report-pos-table"></tbody>
+            </table>
+          </div>
+          <div class="report-col">
+            <h3>3. Skill Synergy &amp; Value Edge</h3>
+            <table class="compact-table" aria-label="Top skill synergy premiums">
+              <thead>
+                <tr>
+                  <th scope="col">Skill Tag</th>
+                  <th scope="col" class="num">BPM Lift</th>
+                  <th scope="col" class="num">O / D</th>
+                </tr>
+              </thead>
+              <tbody id="report-skill-table"></tbody>
+            </table>
+            <div style="margin-top:8px; font-size:0.75rem;" id="report-gems-line"></div>
+          </div>
+        </div>
+        <div class="report-note">
+          <span id="report-nonlinear-note"></span>
+          <span>Source: <code>clean_data/BBGM.duckdb</code> &middot; Ridge + mgcv GAM (10-fold CV)</span>
+        </div>
+      </article>
+    </section>
+  </div>
+
+  <div class="tooltip" id="tooltip" role="tooltip"></div>
+
+  <!-- Embedded model results injected by R/03_build_dashboard.R -->
+  <script id="bbgm-data" type="application/json">__BBGM_MODEL_RESULTS_JSON__</script>
+  <script>
+    (function () {
+      const DATA = JSON.parse(document.getElementById("bbgm-data").textContent);
+
+      const CAT_COLOR = {
+        "Physical": "var(--physical)",
+        "Shooting": "var(--shooting)",
+        "Skill & IQ": "var(--skill)"
+      };
+
+      const state = {
+        view: "dashboard",
+        posGroup: "ALL",
+        metric: "bpm_beta",
+        gamAttr: DATA.nonlinearity[0]?.attribute || "hgt",
+        playerList: "gems"
+      };
+
+      // Restore state from URL hash if present.
+      function readHash() {
+        const params = new URLSearchParams(window.location.hash.replace(/^#/, ""));
+        if (params.get("view") === "report") state.view = "report";
+        if (params.get("pos")) state.posGroup = params.get("pos");
+        if (params.get("metric")) state.metric = params.get("metric");
+        if (params.get("gam")) state.gamAttr = params.get("gam");
+      }
+
+      function writeHash() {
+        const params = new URLSearchParams();
+        params.set("view", state.view);
+        params.set("pos", state.posGroup);
+        params.set("metric", state.metric);
+        params.set("gam", state.gamAttr);
+        history.replaceState(null, "", "#" + params.toString());
+      }
+
+      const tooltip = document.getElementById("tooltip");
+      function showTip(evt, html) {
+        tooltip.innerHTML = html;
+        tooltip.style.opacity = "1";
+        const x = Math.min(evt.clientX + 12, window.innerWidth - 275);
+        const y = Math.min(evt.clientY + 12, window.innerHeight - 90);
+        tooltip.style.left = x + "px";
+        tooltip.style.top = y + "px";
+      }
+      function hideTip() { tooltip.style.opacity = "0"; }
+
+      function fmtSigned(v, digits = 2) {
+        if (v == null || Number.isNaN(v)) return "—";
+        const s = Number(v).toFixed(digits);
+        return v > 0 ? "+" + s : s;
+      }
+
+      function fmtPval(p) {
+        if (p == null) return "—";
+        if (p < 0.001) return "<0.001";
+        return Number(p).toFixed(3);
+      }
+
+      // View switcher
+      const btnDash = document.getElementById("btn-view-dashboard");
+      const btnRep  = document.getElementById("btn-view-report");
+      const dashEl  = document.getElementById("dashboard-view");
+      const repEl   = document.getElementById("report-view");
+
+      function applyView() {
+        const isRep = state.view === "report";
+        dashEl.classList.toggle("hidden", isRep);
+        repEl.classList.toggle("hidden", !isRep);
+        btnDash.setAttribute("aria-pressed", String(!isRep));
+        btnRep.setAttribute("aria-pressed", String(isRep));
+        writeHash();
+      }
+
+      btnDash.addEventListener("click", () => { state.view = "dashboard"; applyView(); });
+      btnRep.addEventListener("click", () => { state.view = "report"; applyView(); });
+      document.getElementById("btn-print").addEventListener("click", () => {
+        state.view = "report";
+        applyView();
+        window.print();
+      });
+
+      // KPI Strip
+      function renderKPIs() {
+        const m = DATA.meta;
+        const ridgeCV = DATA.game_model.cv_comparison.find(c => c.model.includes("Ridge")) || DATA.game_model.cv_comparison[0];
+        const ovrCV   = DATA.game_model.cv_comparison.find(c => c.model.includes("OVR")) || DATA.game_model.cv_comparison[0];
+        const topGame = DATA.game_model.effects[0];
+        const topSkill = DATA.skill_premiums[0];
+
+        document.getElementById("subtitle-line").textContent =
+          `Season ${m.seasons.join(", ")} · ${m.n_reg_games.toLocaleString()} Regular-Season Games · ${m.n_qual_players} Rotation Players (≥${m.min_threshold} min)`;
+
+        const items = [
+          { label: "10-Fold CV Win AUC", value: ridgeCV.win_auc.toFixed(4), sub: `vs ${ovrCV.win_auc.toFixed(4)} OVR-only` },
+          { label: "GAM Adj. R² (BPM)", value: (m.gam_r2_adj * 100).toFixed(1) + "%", sub: "15 ratings → player impact" },
+          { label: "#1 Team Margin Driver", value: topGame.label, sub: `${fmtSigned(topGame.ridge_pts_sd)} pts / +1 SD diff` },
+          { label: "#1 Skill Tag Premium", value: topSkill.label.split(" (")[0], sub: `${fmtSigned(topSkill.bpm_lift)} BPM over OVR` },
+          { label: "Sample Coverage", value: `${m.n_teams} Teams`, sub: `${m.n_reg_games} reg + ${m.n_playoff_games} playoff` }
+        ];
+
+        document.getElementById("kpi-strip").innerHTML = items.map(k => `
+          <div class="kpi">
+            <div class="kpi-label">${k.label}</div>
+            <div class="kpi-value">${k.value}</div>
+            <div class="kpi-sub">${k.sub}</div>
+          </div>
+        `).join("");
+      }
+
+      // Positional Attribute Importance Chart
+      const POS_OPTIONS = [
+        { id: "ALL", label: "All" },
+        { id: "PG", label: "PG" },
+        { id: "SG", label: "SG" },
+        { id: "SF", label: "SF" },
+        { id: "PF", label: "PF" },
+        { id: "C", label: "C" },
+        { id: "Guard", label: "Guards" },
+        { id: "Wing", label: "Wings" },
+        { id: "Big", label: "Bigs" }
+      ];
+
+      const METRIC_OPTIONS = [
+        { id: "bpm_beta",  label: "Total BPM", ciLow: "bpm_ci_low",  ciHigh: "bpm_ci_high",  r2: "cv_r2_bpm" },
+        { id: "obpm_beta", label: "Offense (OBPM)", ciLow: "obpm_ci_low", ciHigh: "obpm_ci_high", r2: "cv_r2_obpm" },
+        { id: "dbpm_beta", label: "Defense (DBPM)", ciLow: "dbpm_ci_low", ciHigh: "dbpm_ci_high", r2: "cv_r2_dbpm" },
+        { id: "ws48_x100", label: "WS/48 (×100)", ciLow: null, ciHigh: null, r2: "cv_r2_ws48" }
+      ];
+
+      function renderPosControls() {
+        const posWrap = document.getElementById("pos-tabs");
+        posWrap.innerHTML = POS_OPTIONS.map(p =>
+          `<button type="button" class="pill" data-pos="${p.id}" aria-pressed="${state.posGroup === p.id}">${p.label}</button>`
+        ).join("");
+        posWrap.querySelectorAll("button").forEach(btn => {
+          btn.addEventListener("click", () => {
+            state.posGroup = btn.dataset.pos;
+            renderPosControls();
+            renderPosChart();
+            writeHash();
+          });
+        });
+
+        const metWrap = document.getElementById("metric-tabs");
+        metWrap.innerHTML = METRIC_OPTIONS.map(m =>
+          `<button type="button" class="pill pill-alt" data-metric="${m.id}" aria-pressed="${state.metric === m.id}">${m.label}</button>`
+        ).join("");
+        metWrap.querySelectorAll("button").forEach(btn => {
+          btn.addEventListener("click", () => {
+            state.metric = btn.dataset.metric;
+            renderPosControls();
+            renderPosChart();
+            writeHash();
+          });
+        });
+      }
+
+      function renderPosChart() {
+        const met = METRIC_OPTIONS.find(m => m.id === state.metric) || METRIC_OPTIONS[0];
+        const rows = DATA.positional_weights
+          .filter(r => r.group === state.posGroup)
+          .slice()
+          .sort((a, b) => b[met.id] - a[met.id]);
+
+        if (!rows.length) return;
+        document.getElementById("pos-model-meta").textContent =
+          `n=${rows[0].n_players} · CV R²=${rows[0][met.r2].toFixed(3)} · Ridge +1 SD`;
+
+        const W = 620, rowH = 24, padL = 108, padR = 64, padT = 10, padB = 22;
+        const H = padT + rows.length * rowH + padB;
+        const plotW = W - padL - padR;
+
+        let minVal = 0, maxVal = 0;
+        rows.forEach(r => {
+          const v = r[met.id];
+          const lo = met.ciLow ? r[met.ciLow] : v;
+          const hi = met.ciHigh ? r[met.ciHigh] : v;
+          minVal = Math.min(minVal, v, lo);
+          maxVal = Math.max(maxVal, v, hi);
+        });
+        const span = Math.max(maxVal - minVal, 0.5);
+        minVal -= span * 0.08;
+        maxVal += span * 0.08;
+        const xScale = v => padL + ((v - minVal) / (maxVal - minVal)) * plotW;
+        const x0 = xScale(0);
+
+        const barsSvg = rows.map((r, i) => {
+          const y = padT + i * rowH;
+          const v = r[met.id];
+          const xVal = xScale(v);
+          const bx = Math.min(x0, xVal);
+          const bw = Math.max(Math.abs(xVal - x0), 1.5);
+          const fill = v < 0 ? "var(--negative)" : (CAT_COLOR[r.category] || "var(--accent)");
+          const ciLine = (met.ciLow && met.ciHigh)
+            ? `<line x1="${xScale(r[met.ciLow]).toFixed(1)}" x2="${xScale(r[met.ciHigh]).toFixed(1)}" y1="${y + 11}" y2="${y + 11}" stroke="#181c22" stroke-width="1.4" opacity="0.75" />`
+            : "";
+          const tip = `<strong>${r.label} (${r.group})</strong><br>${met.label}: <strong>${fmtSigned(v, 3)}</strong>` +
+            (met.ciLow ? `<br>95% CI: [${fmtSigned(r[met.ciLow], 2)}, ${fmtSigned(r[met.ciHigh], 2)}]` : "") +
+            `<br>OBPM: ${fmtSigned(r.obpm_beta)} · DBPM: ${fmtSigned(r.dbpm_beta)}`;
+
+          return `
+            <g class="bar-row" data-tip="${tip.replace(/"/g, "&quot;")}" style="cursor:pointer;">
+              <rect x="0" y="${y}" width="${W}" height="${rowH}" fill="transparent" />
+              <text x="${padL - 8}" y="${y + 15}" text-anchor="end" font-size="11.5" fill="var(--ink)">${r.label}</text>
+              <rect x="${bx.toFixed(1)}" y="${y + 4}" width="${bw.toFixed(1)}" height="14" rx="2" fill="${fill}" opacity="0.88" />
+              ${ciLine}
+              <text x="${W - 4}" y="${y + 15}" text-anchor="end" font-size="11" font-family="var(--font-mono)" fill="${v < 0 ? 'var(--negative)' : 'var(--ink)'}">${fmtSigned(v, 2)}</text>
+            </g>
+          `;
+        }).join("");
+
+        const svg = `
+          <svg viewBox="0 0 ${W} ${H}" role="img" aria-label="Positional attribute importance horizontal bar chart">
+            <line x1="${x0.toFixed(1)}" x2="${x0.toFixed(1)}" y1="${padT}" y2="${H - padB}" stroke="var(--border-strong)" stroke-width="1.2" />
+            ${barsSvg}
+            <text x="${x0.toFixed(1)}" y="${H - 6}" text-anchor="middle" font-size="10" font-family="var(--font-mono)" fill="var(--ink-subtle)">0.0</text>
+          </svg>
+        `;
+        const box = document.getElementById("chart-pos-bars");
+        box.innerHTML = svg;
+        box.querySelectorAll(".bar-row").forEach(el => {
+          el.addEventListener("mousemove", e => showTip(e, el.dataset.tip));
+          el.addEventListener("mouseleave", hideTip);
+        });
+      }
+
+      // Game-Level Margin Drivers + CV table
+      function renderGameSection() {
+        const rows = DATA.game_model.effects.slice(0, 10);
+        document.getElementById("game-model-meta").textContent =
+          `Ridge λ=${DATA.game_model.ridge_lambda} · pts per +1 SD`;
+
+        const W = 460, rowH = 23, padL = 104, padR = 88, padT = 8, padB = 18;
+        const H = padT + rows.length * rowH + padB;
+        const plotW = W - padL - padR;
+
+        let minVal = 0, maxVal = 0;
+        rows.forEach(r => {
+          minVal = Math.min(minVal, r.ridge_pts_sd, r.ci_low);
+          maxVal = Math.max(maxVal, r.ridge_pts_sd, r.ci_high);
+        });
+        minVal -= 0.3; maxVal += 0.3;
+        const xScale = v => padL + ((v - minVal) / (maxVal - minVal)) * plotW;
+        const x0 = xScale(0);
+
+        const bars = rows.map((r, i) => {
+          const y = padT + i * rowH;
+          const xVal = xScale(r.ridge_pts_sd);
+          const bx = Math.min(x0, xVal);
+          const bw = Math.max(Math.abs(xVal - x0), 1.5);
+          const fill = r.ridge_pts_sd < 0 ? "var(--negative)" : (CAT_COLOR[r.category] || "var(--accent)");
+          const tip = `<strong>${r.label}</strong><br>Margin: <strong>${fmtSigned(r.ridge_pts_sd)} pts</strong> / +1 SD<br>Win Prob: ${fmtSigned(r.win_prob_pp, 1)} pp<br>95% CI: [${fmtSigned(r.ci_low)}, ${fmtSigned(r.ci_high)}]<br>VIF: ${r.vif}`;
+          return `
+            <g class="bar-row" data-tip="${tip.replace(/"/g, "&quot;")}" style="cursor:pointer;">
+              <rect x="0" y="${y}" width="${W}" height="${rowH}" fill="transparent" />
+              <text x="${padL - 8}" y="${y + 15}" text-anchor="end" font-size="11.5" fill="var(--ink)">${r.label}</text>
+              <rect x="${bx.toFixed(1)}" y="${y + 4}" width="${bw.toFixed(1)}" height="13" rx="2" fill="${fill}" opacity="0.88" />
+              <line x1="${xScale(r.ci_low).toFixed(1)}" x2="${xScale(r.ci_high).toFixed(1)}" y1="${y + 10.5}" y2="${y + 10.5}" stroke="#181c22" stroke-width="1.3" opacity="0.75" />
+              <text x="${W - 4}" y="${y + 15}" text-anchor="end" font-size="10.5" font-family="var(--font-mono)" fill="var(--ink)">${fmtSigned(r.ridge_pts_sd)} (${fmtSigned(r.win_prob_pp, 1)}pp)</text>
+            </g>
+          `;
+        }).join("");
+
+        const box = document.getElementById("chart-game-bars");
+        box.innerHTML = `
+          <svg viewBox="0 0 ${W} ${H}" role="img" aria-label="Game margin drivers chart">
+            <line x1="${x0.toFixed(1)}" x2="${x0.toFixed(1)}" y1="${padT}" y2="${H - padB}" stroke="var(--border-strong)" stroke-width="1.2" />
+            ${bars}
+          </svg>
+        `;
+        box.querySelectorAll(".bar-row").forEach(el => {
+          el.addEventListener("mousemove", e => showTip(e, el.dataset.tip));
+          el.addEventListener("mouseleave", hideTip);
+        });
+
+        document.getElementById("tbl-cv-compare").innerHTML = DATA.game_model.cv_comparison.map(c => `
+          <tr>
+            <td><strong>${c.model}</strong></td>
+            <td class="num">${c.win_auc.toFixed(4)}</td>
+            <td class="num">${(c.win_acc * 100).toFixed(1)}%</td>
+            <td class="num">${c.margin_rmse.toFixed(2)}</td>
+            <td class="num">${c.margin_r2.toFixed(3)}</td>
+          </tr>
+        `).join("");
+      }
+
+      // GAM Nonlinearity Curves
+      function renderGAMControls() {
+        const wrap = document.getElementById("gam-tabs");
+        wrap.innerHTML = DATA.nonlinearity.map(g =>
+          `<button type="button" class="pill" data-gam="${g.attribute}" aria-pressed="${state.gamAttr === g.attribute}">${g.label}${g.nonlinear ? " *" : ""}</button>`
+        ).join("");
+        wrap.querySelectorAll("button").forEach(btn => {
+          btn.addEventListener("click", () => {
+            state.gamAttr = btn.dataset.gam;
+            renderGAMControls();
+            renderGAMChart();
+            writeHash();
+          });
+        });
+      }
+
+      function renderGAMChart() {
+        const curve = DATA.nonlinearity.find(g => g.attribute === state.gamAttr) || DATA.nonlinearity[0];
+        document.getElementById("gam-meta").textContent =
+          `EDF=${curve.edf.toFixed(2)} · p=${fmtPval(curve.p_value)} · ${curve.nonlinear ? "Nonlinear" : "Linear"}`;
+
+        const pts = curve.points;
+        const W = 540, H = 230, padL = 46, padR = 16, padT = 16, padB = 32;
+        const plotW = W - padL - padR, plotH = H - padT - padB;
+
+        const minX = pts[0].rating, maxX = pts[pts.length - 1].rating;
+        let minY = Infinity, maxY = -Infinity;
+        pts.forEach(p => { minY = Math.min(minY, p.low); maxY = Math.max(maxY, p.high); });
+        minY = Math.min(minY, -0.5); maxY = Math.max(maxY, 0.5);
+        const yPad = (maxY - minY) * 0.1;
+        minY -= yPad; maxY += yPad;
+
+        const xS = v => padL + ((v - minX) / (maxX - minX)) * plotW;
+        const yS = v => padT + (1 - (v - minY) / (maxY - minY)) * plotH;
+
+        const upper = pts.map(p => `${xS(p.rating).toFixed(1)},${yS(p.high).toFixed(1)}`).join(" ");
+        const lower = pts.slice().reverse().map(p => `${xS(p.rating).toFixed(1)},${yS(p.low).toFixed(1)}`).join(" ");
+        const line  = pts.map(p => `${xS(p.rating).toFixed(1)},${yS(p.effect).toFixed(1)}`).join(" ");
+        const y0    = yS(0);
+
+        const ticksX = [minX, Math.round((minX + maxX) / 2), maxX];
+        const ticksY = [minY + yPad, 0, maxY - yPad];
+
+        document.getElementById("chart-gam-curve").innerHTML = `
+          <svg viewBox="0 0 ${W} ${H}" role="img" aria-label="GAM partial effect curve for ${curve.label}">
+            <line x1="${padL}" x2="${W - padR}" y1="${y0.toFixed(1)}" y2="${y0.toFixed(1)}" stroke="var(--border-strong)" stroke-dasharray="4 3" />
+            <polygon points="${upper} ${lower}" fill="var(--accent)" opacity="0.18" />
+            <polyline points="${line}" fill="none" stroke="var(--accent)" stroke-width="2.4" />
+            ${pts.filter((_, idx) => idx % 4 === 0 || idx === pts.length - 1).map(p =>
+              `<circle cx="${xS(p.rating).toFixed(1)}" cy="${yS(p.effect).toFixed(1)}" r="3" fill="var(--accent)" />`
+            ).join("")}
+            <line x1="${padL}" x2="${W - padR}" y1="${H - padB}" y2="${H - padB}" stroke="var(--border-strong)" />
+            <line x1="${padL}" x2="${padL}" y1="${padT}" y2="${H - padB}" stroke="var(--border-strong)" />
+            ${ticksX.map(t => `<text x="${xS(t).toFixed(1)}" y="${H - 12}" text-anchor="middle" font-size="10.5" font-family="var(--font-mono)" fill="var(--ink-subtle)">${t}</text>`).join("")}
+            ${ticksY.map(t => `<text x="${padL - 6}" y="${(yS(t) + 3.5).toFixed(1)}" text-anchor="end" font-size="10.5" font-family="var(--font-mono)" fill="var(--ink-subtle)">${fmtSigned(t, 1)}</text>`).join("")}
+            <text x="${padL + plotW / 2}" y="${H - 1}" text-anchor="middle" font-size="10" fill="var(--ink-muted)">${curve.label} Rating (5th–95th percentile)</text>
+          </svg>
+        `;
+      }
+
+      // Skill Tag Table
+      function renderSkillTable() {
+        document.getElementById("tbl-skills").innerHTML = DATA.skill_premiums.map(s => `
+          <tr>
+            <td><strong>${s.label}</strong></td>
+            <td class="num">${s.n_players}</td>
+            <td class="num ${s.bpm_lift >= 0 ? 'pos-val' : 'neg-val'}">${fmtSigned(s.bpm_lift, 2)}</td>
+            <td class="num">${fmtSigned(s.obpm_lift, 2)}</td>
+            <td class="num">${fmtSigned(s.dbpm_lift, 2)}</td>
+            <td class="num">${fmtPval(s.p_value)}</td>
+          </tr>
+        `).join("");
+      }
+
+      // Team Expected Wins Scatter
+      function renderTeamScatter() {
+        const teams = DATA.teams;
+        const W = 540, H = 290, padL = 44, padR = 22, padT = 18, padB = 34;
+        const plotW = W - padL - padR, plotH = H - padT - padB;
+        const minW = 10, maxW = 65;
+        const xS = v => padL + ((v - minW) / (maxW - minW)) * plotW;
+        const yS = v => padT + (1 - (v - minW) / (maxW - minW)) * plotH;
+
+        const gridTicks = [15, 25, 35, 45, 55, 65];
+        const dots = teams.map(t => {
+          const cx = xS(t.model_xwins), cy = yS(t.wins);
+          const diff = t.wins_over_model;
+          const fill = diff >= 3 ? "var(--accent)" : (diff <= -3 ? "var(--negative)" : "var(--defense)");
+          const showLabel = Math.abs(diff) >= 3.5 || t.wins >= 55 || t.wins <= 16;
+          const tip = `<strong>${t.team_name} (${t.abbrev})</strong><br>Actual: <strong>${t.wins}-${t.losses}</strong><br>Model xWins: <strong>${t.model_xwins}</strong> (${fmtSigned(diff, 1)})<br>Pythagorean: ${t.pyth_xwins} · Margin: ${fmtSigned(t.avg_margin, 1)}`;
+          return `
+            <g class="team-dot" data-tip="${tip.replace(/"/g, "&quot;")}" style="cursor:pointer;">
+              <circle cx="${cx.toFixed(1)}" cy="${cy.toFixed(1)}" r="5" fill="${fill}" opacity="0.88" stroke="#fff" stroke-width="1" />
+              ${showLabel ? `<text x="${(cx + 7).toFixed(1)}" y="${(cy + 3.5).toFixed(1)}" font-size="9.5" font-family="var(--font-mono)" fill="var(--ink)">${t.abbrev}</text>` : ""}
+            </g>
+          `;
+        }).join("");
+
+        const box = document.getElementById("chart-team-scatter");
+        box.innerHTML = `
+          <svg viewBox="0 0 ${W} ${H}" role="img" aria-label="Team expected wins versus actual wins scatter plot">
+            ${gridTicks.map(g => `
+              <line x1="${xS(g).toFixed(1)}" x2="${xS(g).toFixed(1)}" y1="${padT}" y2="${H - padB}" stroke="var(--surface-alt)" />
+              <line x1="${padL}" x2="${W - padR}" y1="${yS(g).toFixed(1)}" y2="${yS(g).toFixed(1)}" stroke="var(--surface-alt)" />
+              <text x="${xS(g).toFixed(1)}" y="${H - 16}" text-anchor="middle" font-size="10" font-family="var(--font-mono)" fill="var(--ink-subtle)">${g}</text>
+              <text x="${padL - 6}" y="${(yS(g) + 3).toFixed(1)}" text-anchor="end" font-size="10" font-family="var(--font-mono)" fill="var(--ink-subtle)">${g}</text>
+            `).join("")}
+            <line x1="${xS(minW).toFixed(1)}" y1="${yS(minW).toFixed(1)}" x2="${xS(maxW).toFixed(1)}" y2="${yS(maxW).toFixed(1)}" stroke="var(--border-strong)" stroke-dasharray="4 3" stroke-width="1.3" />
+            ${dots}
+            <text x="${padL + plotW / 2}" y="${H - 2}" text-anchor="middle" font-size="10" fill="var(--ink-muted)">Model Expected Wins (xWins)</text>
+            <text x="12" y="${padT + plotH / 2}" text-anchor="middle" font-size="10" fill="var(--ink-muted)" transform="rotate(-90 12 ${padT + plotH / 2})">Actual Wins</text>
+          </svg>
+        `;
+        box.querySelectorAll(".team-dot").forEach(el => {
+          el.addEventListener("mousemove", e => showTip(e, el.dataset.tip));
+          el.addEventListener("mouseleave", hideTip);
+        });
+      }
+
+      // Hidden Gems / Overrated Table
+      function renderPlayersTable() {
+        const list = state.playerList === "gems" ? DATA.hidden_gems.slice(0, 10) : DATA.overrated_profiles.slice(0, 10);
+        document.getElementById("tbl-players").innerHTML = list.map(p => `
+          <tr>
+            <td><strong>${p.full_name}</strong> <span style="color:var(--ink-subtle); font-size:0.75rem;">${p.team_abbrev || ""}</span></td>
+            <td><span class="badge badge-neu">${p.pos}</span></td>
+            <td class="num">${p.ovr}</td>
+            <td class="num">${fmtSigned(p.bpm, 1)}</td>
+            <td class="num">${fmtSigned(p.pred_bpm, 1)}</td>
+            <td class="num ${p.model_edge_vs_ovr >= 0 ? 'pos-val' : 'neg-val'}">${fmtSigned(p.model_edge_vs_ovr, 2)}</td>
+            <td style="font-family:var(--font-mono); font-size:0.74rem; color:var(--ink-muted);">${p.skills_str || "—"}</td>
+          </tr>
+        `).join("");
+      }
+
+      document.getElementById("player-list-tabs").querySelectorAll("button").forEach(btn => {
+        btn.addEventListener("click", () => {
+          state.playerList = btn.dataset.list;
+          document.getElementById("player-list-tabs").querySelectorAll("button").forEach(b =>
+            b.setAttribute("aria-pressed", String(b.dataset.list === state.playerList))
+          );
+          renderPlayersTable();
+        });
+      });
+
+      // ================================================================
+      // HALF-PAGE EXECUTIVE REPORT RENDERER
+      // ================================================================
+      function renderHalfPageReport() {
+        const m = DATA.meta;
+        const ridgeCV = DATA.game_model.cv_comparison.find(c => c.model.includes("Ridge")) || DATA.game_model.cv_comparison[0];
+        const ovrCV   = DATA.game_model.cv_comparison.find(c => c.model.includes("OVR")) || DATA.game_model.cv_comparison[0];
+
+        document.getElementById("report-kpis").innerHTML = `
+          <span>Season <strong>${m.seasons.join(",")}</strong></span>
+          <span>Games <strong>${m.n_reg_games}</strong></span>
+          <span>Players <strong>${m.n_qual_players}</strong></span>
+          <span>CV AUC <strong>${ridgeCV.win_auc.toFixed(4)}</strong></span>
+          <span>GAM R² <strong>${(m.gam_r2_adj * 100).toFixed(1)}%</strong></span>
+        `;
+
+        const top6 = DATA.game_model.effects.slice(0, 6);
+        const maxG = Math.max(...top6.map(d => Math.abs(d.ridge_pts_sd)), 1);
+        document.getElementById("report-game-bars").innerHTML = top6.map(d => `
+          <div class="mini-bar-row">
+            <span>${d.label}</span>
+            <div class="mini-track"><div class="mini-fill" style="width:${(Math.abs(d.ridge_pts_sd) / maxG * 100).toFixed(1)}%; background:${CAT_COLOR[d.category] || 'var(--accent)'};"></div></div>
+            <span class="num">${fmtSigned(d.ridge_pts_sd, 2)}</span>
+          </div>
+        `).join("");
+
+        document.getElementById("report-game-note").textContent =
+          `Margin pts per +1 SD team rating advantage. 15-Attr Ridge beats OVR-only AUC (${ridgeCV.win_auc.toFixed(4)} vs ${ovrCV.win_auc.toFixed(4)}).`;
+
+        document.getElementById("report-pos-table").innerHTML = DATA.positional_headline.map(ph => {
+          const drivers = ph.top_drivers.map(d =>
+            `<strong>${d.label}</strong> (${fmtSigned(d.bpm_beta, 2)})`
+          ).join(", ");
+          return `
+            <tr>
+              <td><span class="badge badge-pos">${ph.pos_group}</span></td>
+              <td>${drivers}</td>
+              <td class="num">${ph.cv_r2_bpm.toFixed(2)}</td>
+            </tr>
+          `;
+        }).join("");
+
+        document.getElementById("report-skill-table").innerHTML = DATA.skill_premiums.slice(0, 5).map(s => `
+          <tr>
+            <td><strong>${s.label}</strong></td>
+            <td class="num pos-val">${fmtSigned(s.bpm_lift, 2)}</td>
+            <td class="num">${fmtSigned(s.obpm_lift, 1)} / ${fmtSigned(s.dbpm_lift, 1)}</td>
+          </tr>
+        `).join("");
+
+        const topGems = DATA.hidden_gems.slice(0, 3).map(g =>
+          `<strong>${g.full_name}</strong> (${g.pos}, OVR ${g.ovr}, ${fmtSigned(g.model_edge_vs_ovr, 1)})`
+        ).join(" · ");
+        document.getElementById("report-gems-line").innerHTML =
+          `<span style="color:var(--ink-subtle); text-transform:uppercase; font-size:0.7rem; font-weight:700;">Top Value-Over-OVR:</span> ${topGems}`;
+
+        const linAttrs = DATA.nonlinearity.filter(g => !g.nonlinear).map(g => g.label).join(", ");
+        const nonlinAttrs = DATA.nonlinearity.filter(g => g.nonlinear).map(g => g.label).join(", ");
+        document.getElementById("report-nonlinear-note").innerHTML =
+          `<strong>Scaling:</strong> Linear payoff (no ceiling): ${linAttrs}. Nonlinear / threshold curvature: ${nonlinAttrs}.`;
+      }
+
+      // Initialize
+      readHash();
+      renderKPIs();
+      renderPosControls();
+      renderPosChart();
+      renderGameSection();
+      renderGAMControls();
+      renderGAMChart();
+      renderSkillTable();
+      renderTeamScatter();
+      renderPlayersTable();
+      renderHalfPageReport();
+      applyView();
+    })();
+  </script>
+</body>
+</html>
