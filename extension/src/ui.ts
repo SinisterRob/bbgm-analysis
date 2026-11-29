@@ -34,6 +34,7 @@ interface UIState {
   tradeOutPids: Set<number>;
   tradeInPids: Set<number>;
   toast: string | null;
+  showGuide: boolean;
 }
 
 const STYLES = `
@@ -146,6 +147,62 @@ const STYLES = `
     padding: 6px 10px;
     border-radius: 4px;
     margin-bottom: 8px;
+  }
+  .guide-box {
+    background: #ffffff;
+    border: 1px solid #bdb4a3;
+    border-left: 3px solid #181c22;
+    border-radius: 4px;
+    padding: 8px 10px;
+    margin-bottom: 10px;
+    font-size: 11px;
+    line-height: 1.45;
+    color: #4c535f;
+  }
+  .guide-box strong { color: #181c22; }
+  .guide-grid {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 4px 12px;
+    margin-top: 4px;
+  }
+  th[data-tip] {
+    position: relative;
+    cursor: help;
+    text-decoration: underline dotted #8a8375;
+    text-underline-offset: 2px;
+  }
+  th[data-tip]:hover::after {
+    content: attr(data-tip);
+    position: absolute;
+    top: calc(100% + 4px);
+    left: 50%;
+    transform: translateX(-50%);
+    background: #181c22;
+    color: #ffffff;
+    font-family: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    font-size: 11px;
+    font-weight: 500;
+    text-transform: none;
+    letter-spacing: 0;
+    line-height: 1.35;
+    white-space: normal;
+    width: 190px;
+    padding: 6px 8px;
+    border-radius: 4px;
+    z-index: 20;
+    pointer-events: none;
+    box-shadow: 0 4px 12px rgba(0,0,0,0.22);
+    text-align: left;
+  }
+  th.tip-right[data-tip]:hover::after {
+    left: auto;
+    right: 0;
+    transform: none;
+  }
+  th.tip-left[data-tip]:hover::after {
+    left: 0;
+    transform: none;
   }
 
   .tabs {
@@ -432,7 +489,8 @@ export function mountGMCopilotUI(
     tradePartnerTid: 1,
     tradeOutPids: new Set(),
     tradeInPids: new Set(),
-    toast: null
+    toast: null,
+    showGuide: false
   };
 
   function setToast(msg: string) {
@@ -575,9 +633,16 @@ export function mountGMCopilotUI(
       <table>
         <thead>
           <tr>
-            <th>Player</th><th>Pos</th><th class="num">OVR</th>
-            <th class="num">xBPM</th><th class="num">Edge</th><th class="num">xW</th>
-            <th class="num">Sal</th><th class="num">Surplus</th><th>Action</th><th></th>
+            <th class="tip-left" data-tip="Player name (click to open BBGM profile) and active synergy skill tags.">Player</th>
+            <th data-tip="BBGM position label used to select positional Ridge weights.">Pos</th>
+            <th class="num" data-tip="BBGM Overall rating (respects Fuzz toggle in header).">OVR</th>
+            <th class="num" data-tip="Modeled Box Plus/Minus per 100 possessions (0 = avg, +4 = All-Star, -2 = replacement).">xBPM</th>
+            <th class="num" data-tip="xBPM minus what a player with this OVR normally produces. Positive = hidden gem.">Edge</th>
+            <th class="num" data-tip="Projected 82-game Wins Added above replacement (-2.0 BPM) at role minutes.">xW</th>
+            <th class="num" data-tip="Current annual salary in millions ($M).">Sal</th>
+            <th class="num tip-right" data-tip="Fair salary (xW × $3.3M/win) minus actual salary. Positive = bargain contract.">Surplus</th>
+            <th class="tip-right" data-tip="GM recommendation: CORE, BARGAIN, GEM, SHOP (overpaid), or ROTATION.">Action</th>
+            <th></th>
           </tr>
         </thead>
         <tbody>${rows || `<tr><td colspan="10">No players on this roster.</td></tr>`}</tbody>
@@ -652,10 +717,15 @@ export function mountGMCopilotUI(
       <table>
         <thead>
           <tr>
-            <th>Free Agent</th><th>Pos</th><th class="num">OVR</th>
-            <th class="num">xBPM</th><th class="num">Ask</th>
-            <th class="num" title="Walk-away fair value based on modeled xWins">Max Bid</th>
-            <th class="num">Surplus</th><th>Fit</th><th></th>
+            <th class="tip-left" data-tip="Free agent name (click for BBGM profile) and synergy tags.">Free Agent</th>
+            <th>Pos</th>
+            <th class="num">OVR</th>
+            <th class="num" data-tip="Modeled Box Plus/Minus per 100 possessions from positional Ridge model.">xBPM</th>
+            <th class="num" data-tip="Player's current asking salary ($M/yr).">Ask</th>
+            <th class="num" data-tip="Walk-away fair value (xWins × $3.3M/win). Avoid bidding above this.">Max Bid</th>
+            <th class="num tip-right" data-tip="Max Bid minus Ask. Positive = value signing.">Surplus</th>
+            <th class="tip-right" data-tip="NEED = fills your weakest position; +B/+Ps/+Dp/+R = adds missing synergy tag.">Fit</th>
+            <th></th>
           </tr>
         </thead>
         <tbody>${rows || `<tr><td colspan="9">No free agents match these filters.</td></tr>`}</tbody>
@@ -732,9 +802,15 @@ export function mountGMCopilotUI(
       <table>
         <thead>
           <tr>
-            <th class="num">#</th><th>Prospect</th><th>Pos</th><th class="num">Age</th>
-            <th class="num">OVR/POT</th><th class="num">xBPM</th><th class="num">Core</th>
-            <th class="num" title="Estimated AI draft order based on POT+OVR">Mock</th><th>Value</th>
+            <th class="num tip-left" data-tip="Model draft rank combining xBPM, age/POT upside, and linear-scaling core.">#</th>
+            <th>Prospect</th>
+            <th>Pos</th>
+            <th class="num">Age</th>
+            <th class="num">OVR/POT</th>
+            <th class="num" data-tip="Current modeled BPM per 100 possessions.">xBPM</th>
+            <th class="num" data-tip="Average of Height, OIQ, DIQ, and Rebounding (verified linear scaling with no ceiling).">Core</th>
+            <th class="num tip-right" data-tip="Estimated AI draft order based on POT and OVR.">Mock</th>
+            <th class="tip-right" data-tip="Mock Rank minus Model Rank. +Steal = AI is sleeping on this prospect.">Value</th>
           </tr>
         </thead>
         <tbody>${rows || `<tr><td colspan="9">No draft prospects found in this league.</td></tr>`}</tbody>
@@ -879,6 +955,7 @@ export function mountGMCopilotUI(
             <div class="sub">${escapeHtml(subText)}</div>
           </div>
           <div class="hdr-actions">
+            <button type="button" class="btn ${state.showGuide ? "btn-active" : ""}" id="btn-guide" title="Show/hide column & metric definitions">?</button>
             <button type="button" class="btn ${state.respectFuzz ? "btn-active" : ""}" id="btn-fuzz" title="Toggle fuzzed (visible) vs raw ratings">
               ${state.respectFuzz ? "Fuzz: On" : "Fuzz: Raw"}
             </button>
@@ -892,7 +969,23 @@ export function mountGMCopilotUI(
           <button type="button" class="tab" role="tab" data-tab="draft" aria-selected="${state.tab === "draft"}">Draft Board</button>
           <button type="button" class="tab" role="tab" data-tab="trade" aria-selected="${state.tab === "trade"}">Trade Lab</button>
         </nav>
-        <div class="body">${state.toast ? `<div class="toast">${escapeHtml(state.toast)}</div>` : ""}${bodyHtml}</div>
+        <div class="body">
+          ${state.toast ? `<div class="toast">${escapeHtml(state.toast)}</div>` : ""}
+          ${state.showGuide ? `
+            <div class="guide-box">
+              <strong>Metrics Guide</strong> (hover any underlined column header for details)
+              <div class="guide-grid">
+                <div><strong>xBPM:</strong> Modeled pts/100 above avg (0=avg, +4=All-Star)</div>
+                <div><strong>Edge:</strong> xBPM vs OVR expectation (+ = hidden gem)</div>
+                <div><strong>xW:</strong> Projected 82-game Wins Added above replacement</div>
+                <div><strong>Surplus:</strong> Fair salary (xW × $3.3M) minus actual salary</div>
+                <div><strong>Max Bid:</strong> Walk-away FA contract value based on xW</div>
+                <div><strong>Core / Steal:</strong> Hgt+OIQ+DIQ+Reb avg · AI Mock vs Model rank</div>
+              </div>
+            </div>
+          ` : ""}
+          ${bodyHtml}
+        </div>
       </aside>
     `;
 
@@ -907,6 +1000,10 @@ export function mountGMCopilotUI(
       render();
     });
     shadow.getElementById("btn-refresh")?.addEventListener("click", () => { void refresh(); });
+    shadow.getElementById("btn-guide")?.addEventListener("click", () => {
+      state.showGuide = !state.showGuide;
+      render();
+    });
     shadow.getElementById("btn-fuzz")?.addEventListener("click", () => {
       state.respectFuzz = !state.respectFuzz;
       rescore();
