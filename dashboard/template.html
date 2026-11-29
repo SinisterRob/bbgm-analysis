@@ -413,7 +413,7 @@
 
     .report-grid {
       display: grid;
-      grid-template-columns: minmax(0, 1fr) minmax(0, 1.35fr) minmax(0, 1fr);
+      grid-template-columns: minmax(0, 0.95fr) minmax(0, 1.3fr) minmax(0, 1.15fr);
       gap: 16px;
     }
 
@@ -770,8 +770,9 @@
         const topGame = DATA.game_model.effects[0];
         const topSkill = DATA.skill_premiums[0];
 
+        const seasonsLabel = Array.isArray(m.seasons) ? m.seasons.join(", ") : String(m.seasons);
         document.getElementById("subtitle-line").textContent =
-          `Season ${m.seasons.join(", ")} · ${m.n_reg_games.toLocaleString()} Regular-Season Games · ${m.n_qual_players} Rotation Players (≥${m.min_threshold} min)`;
+          `Season ${seasonsLabel} · ${m.n_reg_games.toLocaleString()} Regular-Season Games · ${m.n_qual_players} Rotation Players (≥${m.min_threshold} min)`;
 
         const items = [
           { label: "10-Fold CV Win AUC", value: ridgeCV.win_auc.toFixed(4), sub: `vs ${ovrCV.win_auc.toFixed(4)} OVR-only` },
@@ -1051,16 +1052,35 @@
         const yS = v => padT + (1 - (v - minW) / (maxW - minW)) * plotH;
 
         const gridTicks = [15, 25, 35, 45, 55, 65];
+        // Simple greedy label placement to avoid text overlap on dense clusters.
+        const placed = [];
         const dots = teams.map(t => {
           const cx = xS(t.model_xwins), cy = yS(t.wins);
           const diff = t.wins_over_model;
           const fill = diff >= 3 ? "var(--accent)" : (diff <= -3 ? "var(--negative)" : "var(--defense)");
-          const showLabel = Math.abs(diff) >= 3.5 || t.wins >= 55 || t.wins <= 16;
+          const wantLabel = Math.abs(diff) >= 3.5 || t.wins >= 55 || t.wins <= 16;
+          let labelSvg = "";
+          if (wantLabel) {
+            const candidates = [
+              { dx: 7, dy: 3.5, anchor: "start" },
+              { dx: -7, dy: 3.5, anchor: "end" },
+              { dx: 0, dy: -8, anchor: "middle" },
+              { dx: 0, dy: 14, anchor: "middle" }
+            ];
+            let chosen = candidates[0];
+            for (const c of candidates) {
+              const lx = cx + c.dx, ly = cy + c.dy;
+              const collides = placed.some(p => Math.abs(p.x - lx) < 28 && Math.abs(p.y - ly) < 11);
+              if (!collides) { chosen = c; break; }
+            }
+            placed.push({ x: cx + chosen.dx, y: cy + chosen.dy });
+            labelSvg = `<text x="${(cx + chosen.dx).toFixed(1)}" y="${(cy + chosen.dy).toFixed(1)}" text-anchor="${chosen.anchor}" font-size="9.5" font-family="var(--font-mono)" fill="var(--ink)">${t.abbrev}</text>`;
+          }
           const tip = `<strong>${t.team_name} (${t.abbrev})</strong><br>Actual: <strong>${t.wins}-${t.losses}</strong><br>Model xWins: <strong>${t.model_xwins}</strong> (${fmtSigned(diff, 1)})<br>Pythagorean: ${t.pyth_xwins} · Margin: ${fmtSigned(t.avg_margin, 1)}`;
           return `
             <g class="team-dot" data-tip="${tip.replace(/"/g, "&quot;")}" style="cursor:pointer;">
               <circle cx="${cx.toFixed(1)}" cy="${cy.toFixed(1)}" r="5" fill="${fill}" opacity="0.88" stroke="#fff" stroke-width="1" />
-              ${showLabel ? `<text x="${(cx + 7).toFixed(1)}" y="${(cy + 3.5).toFixed(1)}" font-size="9.5" font-family="var(--font-mono)" fill="var(--ink)">${t.abbrev}</text>` : ""}
+              ${labelSvg}
             </g>
           `;
         }).join("");
@@ -1120,8 +1140,9 @@
         const ridgeCV = DATA.game_model.cv_comparison.find(c => c.model.includes("Ridge")) || DATA.game_model.cv_comparison[0];
         const ovrCV   = DATA.game_model.cv_comparison.find(c => c.model.includes("OVR")) || DATA.game_model.cv_comparison[0];
 
+        const seasonsShort = Array.isArray(m.seasons) ? m.seasons.join(",") : String(m.seasons);
         document.getElementById("report-kpis").innerHTML = `
-          <span>Season <strong>${m.seasons.join(",")}</strong></span>
+          <span>Season <strong>${seasonsShort}</strong></span>
           <span>Games <strong>${m.n_reg_games}</strong></span>
           <span>Players <strong>${m.n_qual_players}</strong></span>
           <span>CV AUC <strong>${ridgeCV.win_auc.toFixed(4)}</strong></span>
@@ -1157,8 +1178,8 @@
         document.getElementById("report-skill-table").innerHTML = DATA.skill_premiums.slice(0, 5).map(s => `
           <tr>
             <td><strong>${s.label}</strong></td>
-            <td class="num pos-val">${fmtSigned(s.bpm_lift, 2)}</td>
-            <td class="num">${fmtSigned(s.obpm_lift, 1)} / ${fmtSigned(s.dbpm_lift, 1)}</td>
+            <td class="num pos-val" style="white-space:nowrap;">${fmtSigned(s.bpm_lift, 2)}</td>
+            <td class="num" style="white-space:nowrap;">${fmtSigned(s.obpm_lift, 1)} / ${fmtSigned(s.dbpm_lift, 1)}</td>
           </tr>
         `).join("");
 
