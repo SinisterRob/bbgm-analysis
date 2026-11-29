@@ -595,7 +595,8 @@ export function mountGMCopilotUI(
 
   function getCurrentNeeds(): TeamNeedsReport {
     const cap = state.snapshot?.salaryCapM ?? 136;
-    return analyzeTeamNeeds(state.selectedTid, state.scored, cap);
+    const deadCap = state.snapshot?.deadCapByTid?.[state.selectedTid] ?? 0;
+    return analyzeTeamNeeds(state.selectedTid, state.scored, cap, deadCap);
   }
 
   async function refresh() {
@@ -908,8 +909,10 @@ export function mountGMCopilotUI(
     const outgoingPicks = myPicks.filter(pk => state.tradeOutDpids.has(pk.dpid));
     const incomingPicks = partnerPicks.filter(pk => state.tradeInDpids.has(pk.dpid));
 
-    const partnerPayrollM = partnerPlayers.reduce((acc, p) => acc + p.salaryM, 0);
-    const evalRes = evaluateTrade(outgoing, incoming, needs.payrollM, snap.salaryCapM, partnerPayrollM);
+    const salaryMatchPct = snap.salaryMatchPct ?? 125;
+    const deadCapByTid = snap.deadCapByTid ?? {};
+    const partnerPayrollM = partnerPlayers.reduce((acc, p) => acc + p.salaryM, 0) + (deadCapByTid[state.tradePartnerTid] ?? 0);
+    const evalRes = evaluateTrade(outgoing, incoming, needs.payrollM, snap.salaryCapM, partnerPayrollM, salaryMatchPct);
 
     const pickNetXWins =
       incomingPicks.reduce((a, pk) => a + pk.modelXWins, 0) -
@@ -950,7 +953,7 @@ export function mountGMCopilotUI(
       const fixes = suggestCapFixes(
         state.selectedTid, state.tradePartnerTid,
         outgoing, incoming, outgoingPicks, incomingPicks,
-        state.scored, snap.teams, snap.salaryCapM, accModel, 4
+        state.scored, snap.teams, snap.salaryCapM, accModel, 4, salaryMatchPct, deadCapByTid
       );
       lastOptPackages = fixes;
       smartBoxHtml = `
@@ -974,7 +977,7 @@ export function mountGMCopilotUI(
         state.selectedTid, state.tradePartnerTid,
         state.tradeOutPids, state.tradeInPids,
         state.scored, state.scoredPicks,
-        snap.teams, snap.salaryCapM, accModel, 3
+        snap.teams, snap.salaryCapM, accModel, 3, salaryMatchPct, deadCapByTid
       );
       lastOptPackages = optPackages;
       const partnerAbbr = snap.teams.find(t => t.tid === state.tradePartnerTid)?.abbrev ?? "Partner";
@@ -1298,8 +1301,9 @@ export function mountGMCopilotUI(
         const outPks = myPicks.filter(pk => state.tradeOutDpids.has(pk.dpid));
         const inPks = partnerPicks.filter(pk => state.tradeInDpids.has(pk.dpid));
         const needs = getCurrentNeeds();
-        const partnerPayrollM = partnerPlayers.reduce((a, p) => a + p.salaryM, 0);
-        const ev = evaluateTrade(outgoing, incoming, needs.payrollM, state.snapshot.salaryCapM, partnerPayrollM);
+        const deadCap = state.snapshot.deadCapByTid ?? {};
+        const partnerPayrollM = partnerPlayers.reduce((a, p) => a + p.salaryM, 0) + (deadCap[state.tradePartnerTid] ?? 0);
+        const ev = evaluateTrade(outgoing, incoming, needs.payrollM, state.snapshot.salaryCapM, partnerPayrollM, state.snapshot.salaryMatchPct ?? 125);
         const feats = extractTradeFeatures(outgoing, incoming, outPks, inPks);
         const partnerAbbrev = state.snapshot.teams.find(t => t.tid === state.tradePartnerTid)?.abbrev ?? "OPP";
 

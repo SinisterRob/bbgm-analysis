@@ -827,12 +827,13 @@
     const dbName = `league${lid}`;
     const db = await openDbReadOnly(dbName);
     try {
-      const [players, teams, gameAttrsRaw, tradeRows, draftPicks] = await Promise.all([
+      const [players, teams, gameAttrsRaw, tradeRows, draftPicks, releasedPlayers] = await Promise.all([
         readAllFromStore(db, "players"),
         readAllFromStore(db, "teams"),
         readAllFromStore(db, "gameAttributes"),
         readAllFromStore(db, "trade"),
-        readAllFromStore(db, "draftPicks")
+        readAllFromStore(db, "draftPicks"),
+        readAllFromStore(db, "releasedPlayers")
       ]);
       const tradeRec = tradeRows.find((r) => r.rid === 0) ?? tradeRows[0];
       const activeTrade = tradeRec && Array.isArray(tradeRec.teams) && tradeRec.teams.length >= 2 ? {
@@ -851,6 +852,15 @@
       const season = resolveSeasonAttr(attrMap.get("season"), 9999) ?? (/* @__PURE__ */ new Date()).getFullYear();
       const userTid = resolveSeasonAttr(attrMap.get("userTid"), season) ?? resolveSeasonAttr(attrMap.get("userTids"), season) ?? (teams[0]?.tid ?? 0);
       const salaryCapRaw = resolveSeasonAttr(attrMap.get("salaryCap"), season) ?? 136e3;
+      const salaryMatchPct = resolveSeasonAttr(attrMap.get("softCapTradeSalaryMatch"), season) ?? 125;
+      const deadCapByTid = {};
+      for (const rp of releasedPlayers) {
+        if (typeof rp.tid === "number" && rp.tid >= 0 && rp.contract && typeof rp.contract.amount === "number") {
+          if (rp.contract.exp == null || rp.contract.exp >= season) {
+            deadCapByTid[rp.tid] = (deadCapByTid[rp.tid] ?? 0) + rp.contract.amount / 1e3;
+          }
+        }
+      }
       const relevantPlayers = players.filter((p) => p.tid >= -2);
       return {
         leagueId: lid,
@@ -858,6 +868,8 @@
         season,
         userTid,
         salaryCapM: Math.round(salaryCapRaw / 1e3 * 10) / 10,
+        salaryMatchPct,
+        deadCapByTid,
         teams,
         players: relevantPlayers,
         draftPicks: draftPicks.filter((dp) => dp.season >= season),
@@ -1021,7 +1033,7 @@
       linearCoreAvg: round1(linearCoreAvg)
     };
   }
-  function evaluateTrade(outgoing, incoming, teamPayrollM = 136, salaryCapM = 136, partnerPayrollM = 136) {
+  function evaluateTrade(outgoing, incoming, teamPayrollM = 136, salaryCapM = 136, partnerPayrollM = 136, salaryMatchPct = 125) {
     const sum = (arr, fn) => arr.reduce((acc, p) => acc + fn(p), 0);
     const outXBpm = round2(sum(outgoing, (p) => p.xBpm));
     const inXBpm = round2(sum(incoming, (p) => p.xBpm));
@@ -1035,28 +1047,31 @@
     const netXWins = round2(inXWins - outXWins);
     const netSalaryM = round2(inSalaryM - outSalaryM);
     const netSurplusM = round2(inSurplusM - outSurplusM);
+    const matchMult = salaryMatchPct / 100;
     const userPostPayroll = teamPayrollM - outSalaryM + inSalaryM;
-    const userMaxIn = outSalaryM * 1.25 + 2.5;
-    const userSalaryLegal = outgoing.length === 0 && incoming.length === 0 || userPostPayroll <= salaryCapM + 0.05 || inSalaryM <= userMaxIn + 0.05;
+    const userMaxIn = outSalaryM * matchMult;
+    const userSalaryLegal = outgoing.length === 0 && incoming.length === 0 || userPostPayroll <= salaryCapM + 0.01 || inSalaryM <= userMaxIn + 0.01;
     const partnerPostPayroll = partnerPayrollM - inSalaryM + outSalaryM;
-    const partnerMaxIn = inSalaryM * 1.25 + 2.5;
-    const partnerSalaryLegal = outgoing.length === 0 && incoming.length === 0 || partnerPostPayroll <= salaryCapM + 0.05 || outSalaryM <= partnerMaxIn + 0.05;
-    const minPartnerOut = Math.max(0, (outSalaryM - 2.5) / 1.25);
+    const partnerMaxIn = inSalaryM * matchMult;
+    const partnerSalaryLegal = outgoing.length === 0 && incoming.length === 0 || partnerPostPayroll <= salaryCapM + 0.01 || outSalaryM <= partnerMaxIn + 0.01;
+    const minPartnerOut = inSalaryM >= 0 ? outSalaryM / matchMult : 0;
     const partnerFillerNeededM = partnerSalaryLegal ? 0 : round1(Math.max(0, minPartnerOut - inSalaryM));
+    const minUserOut = inSalaryM / matchMult;
+    const userFillerNeededM = userSalaryLegal ? 0 : round1(Math.max(0, minUserOut - outSalaryM));
     const salaryLegal = userSalaryLegal && partnerSalaryLegal;
     let salaryRuleNote = "Both teams cap-legal";
     if (outgoing.length === 0 && incoming.length === 0) {
-      salaryRuleNote = "Select players or click Sync from BBGM to evaluate";
+      salaryRuleNote = "Select players or click Sync to evaluate";
     } else if (!userSalaryLegal && !partnerSalaryLegal) {
-      salaryRuleNote = "Illegal for both teams (exceeds 125% + $2.5M rule)";
+      salaryRuleNote = `Illegal for both teams (exceeds ${salaryMatchPct}% rule)`;
     } else if (!userSalaryLegal) {
-      const overBy = round1(inSalaryM - userMaxIn);
-      salaryRuleNote = `Your team over cap: incoming exceeds match by $${overBy}M`;
+      const pct = outSalaryM > 0 ? Math.round(inSalaryM / outSalaryM * 100) : 999;
+      salaryRuleNote = `Your team over cap (${pct}% > ${salaryMatchPct}%): add ~$${userFillerNeededM}M outgoing salary`;
     } else if (!partnerSalaryLegal) {
       const pct = inSalaryM > 0 ? Math.round(outSalaryM / inSalaryM * 100) : 999;
-      salaryRuleNote = `Partner over cap (${pct}% > 125%): partner must add ~$${partnerFillerNeededM}M filler`;
+      salaryRuleNote = `Partner over cap (${pct}% > ${salaryMatchPct}%): partner must add ~$${partnerFillerNeededM}M filler`;
     } else {
-      salaryRuleNote = `Legal for both teams (cap $${salaryCapM.toFixed(0)}M)`;
+      salaryRuleNote = `Legal for both teams (${salaryMatchPct}% rule \xB7 cap $${salaryCapM.toFixed(1)}M)`;
     }
     const composite = netXWins * 2.5 + netSurplusM * 0.45;
     let verdict = "Fair Value";
@@ -1100,10 +1115,10 @@
     const mid = Math.floor(s.length / 2);
     return s.length % 2 === 1 ? s[mid] ?? 0 : ((s[mid - 1] ?? 0) + (s[mid] ?? 0)) / 2;
   }
-  function analyzeTeamNeeds(userTid, allScored, salaryCapM) {
+  function analyzeTeamNeeds(userTid, allScored, salaryCapM, deadCapM = 0) {
     const activeRoster = allScored.filter((p) => p.tid >= 0);
     const teamRoster = activeRoster.filter((p) => p.tid === userTid).sort((a, b) => b.xBpm - a.xBpm);
-    const payrollM = round1(teamRoster.reduce((acc, p) => acc + p.salaryM, 0));
+    const payrollM = round1(teamRoster.reduce((acc, p) => acc + p.salaryM, 0) + deadCapM);
     const capSpaceM = round1(salaryCapM - payrollM);
     const tids = Array.from(new Set(activeRoster.map((p) => p.tid)));
     const positionGaps = CANONICAL_POS.map((pos) => {
@@ -1328,13 +1343,13 @@
     fitted.trainAcc = round22(correct / legalExamples.length);
     return fitted;
   }
-  function optimizePartnerTradePackages(userTid, partnerTid, anchorOutPids, anchorInPids, allScored, allScoredPicks, teams, salaryCapM, modelWeights, maxResults = 5) {
+  function optimizePartnerTradePackages(userTid, partnerTid, anchorOutPids, anchorInPids, allScored, allScoredPicks, teams, salaryCapM, modelWeights, maxResults = 5, salaryMatchPct = 125, deadCapByTid = {}) {
     const teamMap = new Map(teams.map((t) => [t.tid, t]));
     const partnerAbbrev = teamMap.get(partnerTid)?.abbrev ?? `T${partnerTid}`;
     const myRoster = allScored.filter((p) => p.tid === userTid);
     const partnerRoster = allScored.filter((p) => p.tid === partnerTid);
-    const myPayrollM = myRoster.reduce((a, p) => a + p.salaryM, 0);
-    const partnerPayrollM = partnerRoster.reduce((a, p) => a + p.salaryM, 0);
+    const myPayrollM = myRoster.reduce((a, p) => a + p.salaryM, 0) + (deadCapByTid[userTid] ?? 0);
+    const partnerPayrollM = partnerRoster.reduce((a, p) => a + p.salaryM, 0) + (deadCapByTid[partnerTid] ?? 0);
     const myPicks = allScoredPicks.filter((pk) => pk.tid === userTid).slice(0, 6);
     const partnerPicks = allScoredPicks.filter((pk) => pk.tid === partnerTid).slice(0, 6);
     const baseOut = myRoster.filter((p) => anchorOutPids.has(p.pid));
@@ -1361,7 +1376,7 @@
     const partnerPickOpts = [[], ...partnerPicks.slice(0, 2).map((pk) => [pk])];
     for (const outP of outCoreCandidates) {
       for (const inP of inCoreCandidates) {
-        const ev = evaluateTrade(outP, inP, myPayrollM, salaryCapM, partnerPayrollM);
+        const ev = evaluateTrade(outP, inP, myPayrollM, salaryCapM, partnerPayrollM, salaryMatchPct);
         if (!ev.salaryLegal) continue;
         for (const outPk of myPickOpts) {
           for (const inPk of partnerPickOpts) {
@@ -1382,7 +1397,7 @@
       ].join("|");
       if (seenKeys.has(key)) continue;
       seenKeys.add(key);
-      const evalRes = evaluateTrade(c.outP, c.inP, myPayrollM, salaryCapM, partnerPayrollM);
+      const evalRes = evaluateTrade(c.outP, c.inP, myPayrollM, salaryCapM, partnerPayrollM, salaryMatchPct);
       if (!evalRes.salaryLegal) continue;
       const features = extractTradeFeatures(c.outP, c.inP, c.outPk, c.inPk);
       const pAccept = predictAcceptance(features, modelWeights, evalRes.salaryLegal);
@@ -1416,15 +1431,15 @@
   function formatPct(p) {
     return `${Math.round(p * 100)}%`;
   }
-  function suggestCapFixes(userTid, partnerTid, outgoingPlayers, incomingPlayers, outgoingPicks, incomingPicks, allScored, teams, salaryCapM, modelWeights, maxFixes = 4) {
+  function suggestCapFixes(userTid, partnerTid, outgoingPlayers, incomingPlayers, outgoingPicks, incomingPicks, allScored, teams, salaryCapM, modelWeights, maxFixes = 4, salaryMatchPct = 125, deadCapByTid = {}) {
     const teamMap = new Map(teams.map((t) => [t.tid, t]));
     const userAbbrev = teamMap.get(userTid)?.abbrev ?? "YOU";
     const partnerAbbrev = teamMap.get(partnerTid)?.abbrev ?? "OPP";
     const myRoster = allScored.filter((p) => p.tid === userTid);
     const partnerRoster = allScored.filter((p) => p.tid === partnerTid);
-    const myPayrollM = myRoster.reduce((a, p) => a + p.salaryM, 0);
-    const partnerPayrollM = partnerRoster.reduce((a, p) => a + p.salaryM, 0);
-    const baseEval = evaluateTrade(outgoingPlayers, incomingPlayers, myPayrollM, salaryCapM, partnerPayrollM);
+    const myPayrollM = myRoster.reduce((a, p) => a + p.salaryM, 0) + (deadCapByTid[userTid] ?? 0);
+    const partnerPayrollM = partnerRoster.reduce((a, p) => a + p.salaryM, 0) + (deadCapByTid[partnerTid] ?? 0);
+    const baseEval = evaluateTrade(outgoingPlayers, incomingPlayers, myPayrollM, salaryCapM, partnerPayrollM, salaryMatchPct);
     if (baseEval.salaryLegal) return [];
     const outPidSet = new Set(outgoingPlayers.map((p) => p.pid));
     const inPidSet = new Set(incomingPlayers.map((p) => p.pid));
@@ -1510,7 +1525,7 @@
       const key = `${c.outP.map((p) => p.pid).sort().join(",")}|${c.inP.map((p) => p.pid).sort().join(",")}`;
       if (seen.has(key)) continue;
       seen.add(key);
-      const evalRes = evaluateTrade(c.outP, c.inP, myPayrollM, salaryCapM, partnerPayrollM);
+      const evalRes = evaluateTrade(c.outP, c.inP, myPayrollM, salaryCapM, partnerPayrollM, salaryMatchPct);
       if (!evalRes.salaryLegal) continue;
       const feats = extractTradeFeatures(c.outP, c.inP, outgoingPicks, incomingPicks);
       const pAccept = predictAcceptance(feats, modelWeights, true);
@@ -2056,7 +2071,8 @@
     }
     function getCurrentNeeds() {
       const cap = state.snapshot?.salaryCapM ?? 136;
-      return analyzeTeamNeeds(state.selectedTid, state.scored, cap);
+      const deadCap = state.snapshot?.deadCapByTid?.[state.selectedTid] ?? 0;
+      return analyzeTeamNeeds(state.selectedTid, state.scored, cap, deadCap);
     }
     async function refresh() {
       state.loading = true;
@@ -2314,8 +2330,10 @@
       const incoming = partnerPlayers.filter((p) => state.tradeInPids.has(p.pid));
       const outgoingPicks = myPicks.filter((pk) => state.tradeOutDpids.has(pk.dpid));
       const incomingPicks = partnerPicks.filter((pk) => state.tradeInDpids.has(pk.dpid));
-      const partnerPayrollM = partnerPlayers.reduce((acc, p) => acc + p.salaryM, 0);
-      const evalRes = evaluateTrade(outgoing, incoming, needs.payrollM, snap.salaryCapM, partnerPayrollM);
+      const salaryMatchPct = snap.salaryMatchPct ?? 125;
+      const deadCapByTid = snap.deadCapByTid ?? {};
+      const partnerPayrollM = partnerPlayers.reduce((acc, p) => acc + p.salaryM, 0) + (deadCapByTid[state.tradePartnerTid] ?? 0);
+      const evalRes = evaluateTrade(outgoing, incoming, needs.payrollM, snap.salaryCapM, partnerPayrollM, salaryMatchPct);
       const pickNetXWins = incomingPicks.reduce((a, pk) => a + pk.modelXWins, 0) - outgoingPicks.reduce((a, pk) => a + pk.modelXWins, 0);
       const pickNetSurplus = incomingPicks.reduce((a, pk) => a + pk.modelSurplusM, 0) - outgoingPicks.reduce((a, pk) => a + pk.modelSurplusM, 0);
       const totalNetXWins = evalRes.netXWins + pickNetXWins;
@@ -2341,7 +2359,9 @@
           snap.teams,
           snap.salaryCapM,
           accModel,
-          4
+          4,
+          salaryMatchPct,
+          deadCapByTid
         );
         lastOptPackages = fixes;
         smartBoxHtml = `
@@ -2369,7 +2389,9 @@
           snap.teams,
           snap.salaryCapM,
           accModel,
-          3
+          3,
+          salaryMatchPct,
+          deadCapByTid
         );
         lastOptPackages = optPackages;
         const partnerAbbr = snap.teams.find((t) => t.tid === state.tradePartnerTid)?.abbrev ?? "Partner";
@@ -2662,8 +2684,9 @@
           const outPks = myPicks.filter((pk) => state.tradeOutDpids.has(pk.dpid));
           const inPks = partnerPicks.filter((pk) => state.tradeInDpids.has(pk.dpid));
           const needs = getCurrentNeeds();
-          const partnerPayrollM = partnerPlayers.reduce((a, p) => a + p.salaryM, 0);
-          const ev = evaluateTrade(outgoing, incoming, needs.payrollM, state.snapshot.salaryCapM, partnerPayrollM);
+          const deadCap = state.snapshot.deadCapByTid ?? {};
+          const partnerPayrollM = partnerPlayers.reduce((a, p) => a + p.salaryM, 0) + (deadCap[state.tradePartnerTid] ?? 0);
+          const ev = evaluateTrade(outgoing, incoming, needs.payrollM, state.snapshot.salaryCapM, partnerPayrollM, state.snapshot.salaryMatchPct ?? 125);
           const feats = extractTradeFeatures(outgoing, incoming, outPks, inPks);
           const partnerAbbrev = state.snapshot.teams.find((t) => t.tid === state.tradePartnerTid)?.abbrev ?? "OPP";
           const pickNetXWins = inPks.reduce((a, pk) => a + pk.modelXWins, 0) - outPks.reduce((a, pk) => a + pk.modelXWins, 0);

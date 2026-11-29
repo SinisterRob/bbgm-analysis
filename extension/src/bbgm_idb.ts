@@ -194,12 +194,13 @@ export async function readActiveBBGMLeague(): Promise<LeagueSnapshot> {
   const dbName = `league${lid}`;
   const db = await openDbReadOnly(dbName);
   try {
-    const [players, teams, gameAttrsRaw, tradeRows, draftPicks] = await Promise.all([
+    const [players, teams, gameAttrsRaw, tradeRows, draftPicks, releasedPlayers] = await Promise.all([
       readAllFromStore<BBGMPlayer>(db, "players"),
       readAllFromStore<BBGMTeam>(db, "teams"),
       readAllFromStore<{ key: string; value: unknown }>(db, "gameAttributes"),
       readAllFromStore<{ rid?: number; teams?: Array<{ tid: number; pids?: number[]; dpids?: number[] }> }>(db, "trade"),
-      readAllFromStore<BBGMDraftPick>(db, "draftPicks")
+      readAllFromStore<BBGMDraftPick>(db, "draftPicks"),
+      readAllFromStore<{ tid?: number; contract?: { amount?: number; exp?: number } }>(db, "releasedPlayers")
     ]);
 
     const tradeRec = tradeRows.find(r => r.rid === 0) ?? tradeRows[0];
@@ -229,6 +230,17 @@ export async function readActiveBBGMLeague(): Promise<LeagueSnapshot> {
       (teams[0]?.tid ?? 0);
 
     const salaryCapRaw = resolveSeasonAttr(attrMap.get("salaryCap"), season) ?? 136000;
+    const salaryMatchPct = resolveSeasonAttr(attrMap.get("softCapTradeSalaryMatch"), season) ?? 125;
+
+    // Aggregate dead cap from released/waived players per team (in $M).
+    const deadCapByTid: Record<number, number> = {};
+    for (const rp of releasedPlayers) {
+      if (typeof rp.tid === "number" && rp.tid >= 0 && rp.contract && typeof rp.contract.amount === "number") {
+        if (rp.contract.exp == null || rp.contract.exp >= season) {
+          deadCapByTid[rp.tid] = (deadCapByTid[rp.tid] ?? 0) + rp.contract.amount / 1000;
+        }
+      }
+    }
 
     // Keep active roster players (tid >= 0), free agents (tid == -1), and draft prospects (tid == -2).
     const relevantPlayers = players.filter(p => p.tid >= -2);
@@ -239,6 +251,8 @@ export async function readActiveBBGMLeague(): Promise<LeagueSnapshot> {
       season,
       userTid,
       salaryCapM: Math.round((salaryCapRaw / 1000) * 10) / 10,
+      salaryMatchPct,
+      deadCapByTid,
       teams,
       players: relevantPlayers,
       draftPicks: draftPicks.filter(dp => dp.season >= season),

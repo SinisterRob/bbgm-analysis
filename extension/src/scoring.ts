@@ -210,7 +210,8 @@ export function evaluateTrade(
   incoming: ScoredPlayer[],
   teamPayrollM = 136,
   salaryCapM = 136,
-  partnerPayrollM = 136
+  partnerPayrollM = 136,
+  salaryMatchPct = 125
 ): TradeEvaluation {
   const sum = (arr: ScoredPlayer[], fn: (p: ScoredPlayer) => number) =>
     arr.reduce((acc, p) => acc + fn(p), 0);
@@ -229,40 +230,44 @@ export function evaluateTrade(
   const netSalaryM = round2(inSalaryM - outSalaryM);
   const netSurplusM = round2(inSurplusM - outSurplusM);
 
-  // Two-sided BBGM salary-matching check:
-  // Each team is legal if its post-trade payroll <= cap OR its incoming <= 125% * outgoing + $2.5M.
+  // Exact BBGM salary-matching rule (strictly softCapTradeSalaryMatch%, default 125%, NO +$2.5M buffer):
+  // Each team is legal iff post-trade payroll <= cap OR incoming <= (salaryMatchPct / 100) * outgoing.
+  const matchMult = salaryMatchPct / 100;
+
   const userPostPayroll = teamPayrollM - outSalaryM + inSalaryM;
-  const userMaxIn = outSalaryM * 1.25 + 2.5;
+  const userMaxIn = outSalaryM * matchMult;
   const userSalaryLegal =
     (outgoing.length === 0 && incoming.length === 0) ||
-    userPostPayroll <= salaryCapM + 0.05 ||
-    inSalaryM <= userMaxIn + 0.05;
+    userPostPayroll <= salaryCapM + 0.01 ||
+    inSalaryM <= userMaxIn + 0.01;
 
   const partnerPostPayroll = partnerPayrollM - inSalaryM + outSalaryM;
-  const partnerMaxIn = inSalaryM * 1.25 + 2.5;
+  const partnerMaxIn = inSalaryM * matchMult;
   const partnerSalaryLegal =
     (outgoing.length === 0 && incoming.length === 0) ||
-    partnerPostPayroll <= salaryCapM + 0.05 ||
-    outSalaryM <= partnerMaxIn + 0.05;
+    partnerPostPayroll <= salaryCapM + 0.01 ||
+    outSalaryM <= partnerMaxIn + 0.01;
 
-  // How much additional salary the partner must send out so outSalaryM <= 1.25 * (inSalaryM + filler) + 2.5
-  const minPartnerOut = Math.max(0, (outSalaryM - 2.5) / 1.25);
+  // How much additional outgoing salary the over-cap side needs so incoming <= matchMult * outgoing.
+  const minPartnerOut = inSalaryM >= 0 ? outSalaryM / matchMult : 0;
   const partnerFillerNeededM = partnerSalaryLegal ? 0 : round1(Math.max(0, minPartnerOut - inSalaryM));
+  const minUserOut = inSalaryM / matchMult;
+  const userFillerNeededM = userSalaryLegal ? 0 : round1(Math.max(0, minUserOut - outSalaryM));
 
   const salaryLegal = userSalaryLegal && partnerSalaryLegal;
   let salaryRuleNote = "Both teams cap-legal";
   if (outgoing.length === 0 && incoming.length === 0) {
-    salaryRuleNote = "Select players or click Sync from BBGM to evaluate";
+    salaryRuleNote = "Select players or click Sync to evaluate";
   } else if (!userSalaryLegal && !partnerSalaryLegal) {
-    salaryRuleNote = "Illegal for both teams (exceeds 125% + $2.5M rule)";
+    salaryRuleNote = `Illegal for both teams (exceeds ${salaryMatchPct}% rule)`;
   } else if (!userSalaryLegal) {
-    const overBy = round1(inSalaryM - userMaxIn);
-    salaryRuleNote = `Your team over cap: incoming exceeds match by $${overBy}M`;
+    const pct = outSalaryM > 0 ? Math.round((inSalaryM / outSalaryM) * 100) : 999;
+    salaryRuleNote = `Your team over cap (${pct}% > ${salaryMatchPct}%): add ~$${userFillerNeededM}M outgoing salary`;
   } else if (!partnerSalaryLegal) {
     const pct = inSalaryM > 0 ? Math.round((outSalaryM / inSalaryM) * 100) : 999;
-    salaryRuleNote = `Partner over cap (${pct}% > 125%): partner must add ~$${partnerFillerNeededM}M filler`;
+    salaryRuleNote = `Partner over cap (${pct}% > ${salaryMatchPct}%): partner must add ~$${partnerFillerNeededM}M filler`;
   } else {
-    salaryRuleNote = `Legal for both teams (cap $${salaryCapM.toFixed(0)}M)`;
+    salaryRuleNote = `Legal for both teams (${salaryMatchPct}% rule · cap $${salaryCapM.toFixed(1)}M)`;
   }
 
   // Composite score weighing both wins added and contract surplus.
@@ -318,11 +323,12 @@ function median(nums: number[]): number {
 export function analyzeTeamNeeds(
   userTid: number,
   allScored: ScoredPlayer[],
-  salaryCapM: number
+  salaryCapM: number,
+  deadCapM = 0
 ): TeamNeedsReport {
   const activeRoster = allScored.filter(p => p.tid >= 0);
   const teamRoster = activeRoster.filter(p => p.tid === userTid).sort((a, b) => b.xBpm - a.xBpm);
-  const payrollM = round1(teamRoster.reduce((acc, p) => acc + p.salaryM, 0));
+  const payrollM = round1(teamRoster.reduce((acc, p) => acc + p.salaryM, 0) + deadCapM);
   const capSpaceM = round1(salaryCapM - payrollM);
 
   // League starter median per position: best player at each position on each of the 30 teams.

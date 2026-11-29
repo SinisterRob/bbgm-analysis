@@ -133,6 +133,14 @@ test("evaluateTrade enforces two-sided 125% + $2.5M salary matching (including o
   assert.equal(illegalPartner.salaryLegal, false);
   assert.ok(illegalPartner.partnerFillerNeededM > 15, `Expected partner filler needed > $15M, got ${illegalPartner.partnerFillerNeededM}`);
 
+  // Exact BBGM 147% > 125% rule (NO +$2.5M buffer): sending $10M for $14.7M while over cap MUST be illegal!
+  const tenM = scorePlayer({ ...cheapGemWing, contract: { amount: 10000, exp: 2027 } }, 2024, weights, teams, true)!;
+  const fourteenSevenM = scorePlayer({ ...overpaidBench, contract: { amount: 14700, exp: 2027 } }, 2024, weights, teams, true)!;
+  const strict147 = evaluateTrade([tenM], [fourteenSevenM], 170, 165, 100, 125);
+  assert.equal(strict147.userSalaryLegal, false);
+  assert.equal(strict147.salaryLegal, false);
+  assert.ok(strict147.salaryRuleNote.includes("147% > 125%"));
+
   // Both under cap after trade -> legal!
   const legalBoth = evaluateTrade([cheap], [expensive], 90, 136, 100);
   assert.equal(legalBoth.salaryLegal, true);

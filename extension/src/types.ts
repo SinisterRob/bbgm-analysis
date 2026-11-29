@@ -96,6 +96,8 @@ export interface LeagueSnapshot {
   season: number;
   userTid: number;
   salaryCapM: number;
+  salaryMatchPct?: number;          // BBGM gameAttributes.softCapTradeSalaryMatch (default 125)
+  deadCapByTid?: Record<number, number>; // Waived player dead cap in $M by tid
   teams: BBGMTeam[];
   players: BBGMPlayer[];
   draftPicks?: BBGMDraftPick[];

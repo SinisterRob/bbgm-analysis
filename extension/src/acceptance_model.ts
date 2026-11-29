@@ -255,15 +255,17 @@ export function optimizePartnerTradePackages(
   teams: BBGMTeam[],
   salaryCapM: number,
   modelWeights: AcceptanceModelWeights,
-  maxResults = 5
+  maxResults = 5,
+  salaryMatchPct = 125,
+  deadCapByTid: Record<number, number> = {}
 ): OptimizedTradeProposal[] {
   const teamMap = new Map(teams.map(t => [t.tid, t]));
   const partnerAbbrev = teamMap.get(partnerTid)?.abbrev ?? `T${partnerTid}`;
 
   const myRoster = allScored.filter(p => p.tid === userTid);
   const partnerRoster = allScored.filter(p => p.tid === partnerTid);
-  const myPayrollM = myRoster.reduce((a, p) => a + p.salaryM, 0);
-  const partnerPayrollM = partnerRoster.reduce((a, p) => a + p.salaryM, 0);
+  const myPayrollM = myRoster.reduce((a, p) => a + p.salaryM, 0) + (deadCapByTid[userTid] ?? 0);
+  const partnerPayrollM = partnerRoster.reduce((a, p) => a + p.salaryM, 0) + (deadCapByTid[partnerTid] ?? 0);
 
   const myPicks = allScoredPicks.filter(pk => pk.tid === userTid).slice(0, 6);
   const partnerPicks = allScoredPicks.filter(pk => pk.tid === partnerTid).slice(0, 6);
@@ -321,7 +323,7 @@ export function optimizePartnerTradePackages(
 
   for (const outP of outCoreCandidates) {
     for (const inP of inCoreCandidates) {
-      const ev = evaluateTrade(outP, inP, myPayrollM, salaryCapM, partnerPayrollM);
+      const ev = evaluateTrade(outP, inP, myPayrollM, salaryCapM, partnerPayrollM, salaryMatchPct);
       if (!ev.salaryLegal) continue;
       for (const outPk of myPickOpts) {
         for (const inPk of partnerPickOpts) {
@@ -345,7 +347,7 @@ export function optimizePartnerTradePackages(
     if (seenKeys.has(key)) continue;
     seenKeys.add(key);
 
-    const evalRes = evaluateTrade(c.outP, c.inP, myPayrollM, salaryCapM, partnerPayrollM);
+    const evalRes = evaluateTrade(c.outP, c.inP, myPayrollM, salaryCapM, partnerPayrollM, salaryMatchPct);
     if (!evalRes.salaryLegal) continue;
 
     const features = extractTradeFeatures(c.outP, c.inP, c.outPk, c.inPk);
@@ -417,7 +419,9 @@ export function suggestCapFixes(
   teams: BBGMTeam[],
   salaryCapM: number,
   modelWeights: AcceptanceModelWeights,
-  maxFixes = 4
+  maxFixes = 4,
+  salaryMatchPct = 125,
+  deadCapByTid: Record<number, number> = {}
 ): OptimizedTradeProposal[] {
   const teamMap = new Map(teams.map(t => [t.tid, t]));
   const userAbbrev = teamMap.get(userTid)?.abbrev ?? "YOU";
@@ -425,10 +429,10 @@ export function suggestCapFixes(
 
   const myRoster = allScored.filter(p => p.tid === userTid);
   const partnerRoster = allScored.filter(p => p.tid === partnerTid);
-  const myPayrollM = myRoster.reduce((a, p) => a + p.salaryM, 0);
-  const partnerPayrollM = partnerRoster.reduce((a, p) => a + p.salaryM, 0);
+  const myPayrollM = myRoster.reduce((a, p) => a + p.salaryM, 0) + (deadCapByTid[userTid] ?? 0);
+  const partnerPayrollM = partnerRoster.reduce((a, p) => a + p.salaryM, 0) + (deadCapByTid[partnerTid] ?? 0);
 
-  const baseEval = evaluateTrade(outgoingPlayers, incomingPlayers, myPayrollM, salaryCapM, partnerPayrollM);
+  const baseEval = evaluateTrade(outgoingPlayers, incomingPlayers, myPayrollM, salaryCapM, partnerPayrollM, salaryMatchPct);
   if (baseEval.salaryLegal) return [];
 
   const outPidSet = new Set(outgoingPlayers.map(p => p.pid));
@@ -552,7 +556,7 @@ export function suggestCapFixes(
     if (seen.has(key)) continue;
     seen.add(key);
 
-    const evalRes = evaluateTrade(c.outP, c.inP, myPayrollM, salaryCapM, partnerPayrollM);
+    const evalRes = evaluateTrade(c.outP, c.inP, myPayrollM, salaryCapM, partnerPayrollM, salaryMatchPct);
     if (!evalRes.salaryLegal) continue;
 
     const feats = extractTradeFeatures(c.outP, c.inP, outgoingPicks, incomingPicks);
