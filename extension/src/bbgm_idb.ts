@@ -11,6 +11,64 @@ function openDbReadOnly(name: string): Promise<IDBDatabase> {
   });
 }
 
+export interface BBGMTradeScratchpad {
+  rid: 0;
+  teams: [
+    { tid: number; pids: number[]; pidsExcluded: number[]; dpids: number[]; dpidsExcluded: number[] },
+    { tid: number; pids: number[]; pidsExcluded: number[]; dpids: number[]; dpidsExcluded: number[] }
+  ];
+}
+
+export function buildTradeScratchpad(
+  userTid: number,
+  partnerTid: number,
+  outgoingPids: number[],
+  incomingPids: number[]
+): BBGMTradeScratchpad {
+  return {
+    rid: 0,
+    teams: [
+      { tid: userTid, pids: [...outgoingPids], pidsExcluded: [], dpids: [], dpidsExcluded: [] },
+      { tid: partnerTid, pids: [...incomingPids], pidsExcluded: [], dpids: [], dpidsExcluded: [] }
+    ]
+  };
+}
+
+/**
+ * Write an unsent trade proposal into BBGM's `trade` scratchpad store (`rid: 0`)
+ * so opening `/l/<lid>/trade` pre-populates the exact teams & players for you to propose.
+ * Does NOT execute the trade or modify rosters.
+ */
+export async function stageTradeInBBGM(
+  leagueId: number,
+  userTid: number,
+  partnerTid: number,
+  outgoingPids: number[],
+  incomingPids: number[]
+): Promise<void> {
+  const db = await openDbReadOnly(`league${leagueId}`);
+  try {
+    if (!db.objectStoreNames.contains("trade")) {
+      throw new Error("BBGM trade store not found in this league database.");
+    }
+    const payload = buildTradeScratchpad(userTid, partnerTid, outgoingPids, incomingPids);
+    await new Promise<void>((resolve, reject) => {
+      const tx = db.transaction("trade", "readwrite");
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error ?? new Error("Failed to stage trade proposal."));
+      tx.objectStore("trade").put(payload);
+    });
+  } finally {
+    db.close();
+  }
+}
+
+export function navigateToBBGMRoute(leagueId: number | undefined, subPath: string): void {
+  if (leagueId == null) return;
+  const target = `/l/${leagueId}/${subPath.replace(/^\/+/, "")}`;
+  window.location.assign(target);
+}
+
 function readAllFromStore<T>(db: IDBDatabase, storeName: string): Promise<T[]> {
   return new Promise((resolve, reject) => {
     if (!db.objectStoreNames.contains(storeName)) {

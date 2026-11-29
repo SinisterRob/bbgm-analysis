@@ -11,7 +11,7 @@ import {
   rankDraftBoard,
   scorePlayer
 } from "../src/scoring";
-import { resolveSeasonAttr } from "../src/bbgm_idb";
+import { buildTradeScratchpad, resolveSeasonAttr } from "../src/bbgm_idb";
 import type { BBGMPlayer, BBGMTeam, ModelWeights } from "../src/types";
 
 const weights = weightsJson as unknown as ModelWeights;
@@ -168,4 +168,16 @@ test("resolveSeasonAttr resolves scalar, BBGM timeline arrays, and userTids arra
   );
   assert.equal(resolveSeasonAttr([7, 12], 2024), 7);
   assert.equal(resolveSeasonAttr(undefined, 2024), null);
+});
+
+test("buildTradeScratchpad formats BBGM rid=0 trade proposal cleanly", () => {
+  const scratch = buildTradeScratchpad(7, 22, [101, 102], [205]);
+  assert.equal(scratch.rid, 0);
+  assert.equal(scratch.teams.length, 2);
+  assert.deepEqual(scratch.teams[0], {
+    tid: 7, pids: [101, 102], pidsExcluded: [], dpids: [], dpidsExcluded: []
+  });
+  assert.deepEqual(scratch.teams[1], {
+    tid: 22, pids: [205], pidsExcluded: [], dpids: [], dpidsExcluded: []
+  });
 });

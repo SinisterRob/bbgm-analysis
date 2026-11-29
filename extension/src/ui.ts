@@ -1,6 +1,7 @@
 // extension/src/ui.ts
 // Shadow-DOM 4-tab GM Copilot decision drawer (Roster, Free Agents, Draft Board, Trade Lab).
 
+import { navigateToBBGMRoute, stageTradeInBBGM } from "./bbgm_idb";
 import {
   analyzeTeamNeeds,
   evaluateTrade,
@@ -32,6 +33,7 @@ interface UIState {
   tradePartnerTid: number;
   tradeOutPids: Set<number>;
   tradeInPids: Set<number>;
+  toast: string | null;
 }
 
 const STYLES = `
@@ -119,6 +121,32 @@ const STYLES = `
     font-weight: 600;
   }
   .btn-xs:hover { background: #181c22; color: #ffffff; border-color: #181c22; }
+  .btn-primary {
+    border: 1px solid #c45a1a;
+    background: #c45a1a;
+    color: #ffffff;
+    padding: 4px 10px;
+    border-radius: 4px;
+    font-size: 11.5px;
+    font-weight: 700;
+  }
+  .btn-primary:hover { background: #a34712; border-color: #a34712; }
+  .btn-primary:disabled { opacity: 0.45; cursor: not-allowed; }
+  .player-link {
+    color: #181c22;
+    font-weight: 700;
+    text-decoration: none;
+    cursor: pointer;
+  }
+  .player-link:hover { color: #c45a1a; text-decoration: underline; }
+  .toast {
+    background: #181c22;
+    color: #ffffff;
+    font-size: 11.5px;
+    padding: 6px 10px;
+    border-radius: 4px;
+    margin-bottom: 8px;
+  }
 
   .tabs {
     display: grid;
@@ -403,8 +431,26 @@ export function mountGMCopilotUI(
     draftSort: "modelRank",
     tradePartnerTid: 1,
     tradeOutPids: new Set(),
-    tradeInPids: new Set()
+    tradeInPids: new Set(),
+    toast: null
   };
+
+  function setToast(msg: string) {
+    state.toast = msg;
+    render();
+    window.setTimeout(() => {
+      if (state.toast === msg) {
+        state.toast = null;
+        render();
+      }
+    }, 3500);
+  }
+
+  function playerLinkHtml(p: ScoredPlayer): string {
+    const lid = state.snapshot?.leagueId;
+    if (lid == null) return `<strong>${escapeHtml(p.name)}</strong>`;
+    return `<a class="player-link" href="/l/${lid}/player/${p.pid}">${escapeHtml(p.name)}</a>`;
+  }
 
   function rescore() {
     if (!state.snapshot) {
@@ -500,7 +546,7 @@ export function mountGMCopilotUI(
       const tag = getRosterActionTag(p);
       return `
         <tr>
-          <td><strong>${escapeHtml(p.name)}</strong>${p.skills.length ? `<span class="skills">${escapeHtml(p.skills.join(","))}</span>` : ""}</td>
+          <td>${playerLinkHtml(p)}${p.skills.length ? `<span class="skills">${escapeHtml(p.skills.join(","))}</span>` : ""}</td>
           <td><span class="badge b-neu">${escapeHtml(p.pos)}</span></td>
           <td class="num">${p.ovr}</td>
           <td class="num ${p.xBpm >= 0 ? "good-num" : "neg-num"}">${fmtSigned(p.xBpm)}</td>
@@ -517,6 +563,7 @@ export function mountGMCopilotUI(
     return `
       <div class="controls">
         <label>Team: <select id="sel-roster-team">${teamOpts}</select></label>
+        <button type="button" class="btn" id="btn-open-block">Trading Block &rarr;</button>
       </div>
       ${renderNeedsStrip(needs)}
       <div class="kpi-row">
@@ -563,15 +610,15 @@ export function mountGMCopilotUI(
 
       return `
         <tr>
-          <td><strong>${escapeHtml(p.name)}</strong>${p.skills.length ? `<span class="skills">${escapeHtml(p.skills.join(","))}</span>` : ""}</td>
+          <td>${playerLinkHtml(p)}${p.skills.length ? `<span class="skills">${escapeHtml(p.skills.join(","))}</span>` : ""}</td>
           <td><span class="badge b-neu">${escapeHtml(p.pos)}</span></td>
           <td class="num">${p.ovr}</td>
           <td class="num ${p.xBpm >= 0 ? "good-num" : "neg-num"}">${fmtSigned(p.xBpm)}</td>
-          <td class="num ${p.edgeVsOvr >= 0.5 ? "pos-num" : p.edgeVsOvr <= -0.5 ? "neg-num" : ""}">${fmtSigned(p.edgeVsOvr)}</td>
           <td class="num">$${p.salaryM.toFixed(1)}M</td>
           <td class="num good-num">$${p.fairSalaryM.toFixed(1)}M</td>
           <td class="num ${p.surplusValueM >= 0 ? "good-num" : "neg-num"}">${fmtSigned(p.surplusValueM)}M</td>
           <td>${fitBadges || "—"}</td>
+          <td><button type="button" class="btn-xs" data-neg-pid="${p.pid}" title="Open BBGM contract negotiation for ${escapeHtml(p.name)}">Sign</button></td>
         </tr>
       `;
     }).join("");
@@ -606,9 +653,9 @@ export function mountGMCopilotUI(
         <thead>
           <tr>
             <th>Free Agent</th><th>Pos</th><th class="num">OVR</th>
-            <th class="num">xBPM</th><th class="num">Edge</th><th class="num">Ask</th>
+            <th class="num">xBPM</th><th class="num">Ask</th>
             <th class="num" title="Walk-away fair value based on modeled xWins">Max Bid</th>
-            <th class="num">Surplus</th><th>Fit</th>
+            <th class="num">Surplus</th><th>Fit</th><th></th>
           </tr>
         </thead>
         <tbody>${rows || `<tr><td colspan="9">No free agents match these filters.</td></tr>`}</tbody>
@@ -644,7 +691,7 @@ export function mountGMCopilotUI(
         <tr>
           <td class="num">${r.modelRank}</td>
           <td>
-            <strong>${escapeHtml(p.name)}</strong>
+            ${playerLinkHtml(p)}
             ${r.fillsNeed ? `<span class="badge b-good" style="margin-left:3px;">NEED</span>` : ""}
             ${p.skills.length ? `<span class="skills">${escapeHtml(p.skills.join(","))}</span>` : ""}
           </td>
@@ -680,6 +727,7 @@ export function mountGMCopilotUI(
             <option value="linearCoreAvg" ${state.draftSort === "linearCoreAvg" ? "selected" : ""}>Linear Core (Hgt/IQ/Reb)</option>
           </select>
         </label>
+        <button type="button" class="btn" id="btn-open-draft">Draft Room &rarr;</button>
       </div>
       <table>
         <thead>
@@ -760,10 +808,13 @@ export function mountGMCopilotUI(
         `;
       }).join("");
 
+    const canStage = outgoing.length > 0 || incoming.length > 0;
+
     return `
       <div class="controls">
         <label>Partner: <select id="sel-trade-partner">${partnerOpts}</select></label>
-        <button type="button" class="btn" id="btn-trade-clear">Clear Package</button>
+        <button type="button" class="btn-primary" id="btn-stage-trade" ${canStage ? "" : "disabled"} title="Pre-load this package into BBGM's Trade screen so you can propose it">Stage in BBGM Trade &rarr;</button>
+        <button type="button" class="btn" id="btn-trade-clear">Clear</button>
       </div>
       <div class="trade-banner">
         <div class="trade-verdict-row">
@@ -841,7 +892,7 @@ export function mountGMCopilotUI(
           <button type="button" class="tab" role="tab" data-tab="draft" aria-selected="${state.tab === "draft"}">Draft Board</button>
           <button type="button" class="tab" role="tab" data-tab="trade" aria-selected="${state.tab === "trade"}">Trade Lab</button>
         </nav>
-        <div class="body">${bodyHtml}</div>
+        <div class="body">${state.toast ? `<div class="toast">${escapeHtml(state.toast)}</div>` : ""}${bodyHtml}</div>
       </aside>
     `;
 
@@ -926,6 +977,40 @@ export function mountGMCopilotUI(
       state.tradeOutPids.clear();
       state.tradeInPids.clear();
       render();
+    });
+
+    // Stage trade proposal into BBGM's unsent trade scratchpad and open /l/<lid>/trade!
+    shadow.getElementById("btn-stage-trade")?.addEventListener("click", () => {
+      const lid = state.snapshot?.leagueId;
+      if (lid == null || !window.location.hostname.includes("basketball-gm.com")) {
+        setToast("Open a live league on play.basketball-gm.com to stage trades in-game.");
+        return;
+      }
+      const outPids = Array.from(state.tradeOutPids);
+      const inPids = Array.from(state.tradeInPids);
+      void stageTradeInBBGM(lid, state.selectedTid, state.tradePartnerTid, outPids, inPids)
+        .then(() => {
+          setToast("Staged in BBGM Trade — opening Trade screen…");
+          navigateToBBGMRoute(lid, "trade");
+        })
+        .catch(err => {
+          setToast(`Could not stage trade: ${err instanceof Error ? err.message : String(err)}`);
+        });
+    });
+
+    shadow.getElementById("btn-open-block")?.addEventListener("click", () => {
+      navigateToBBGMRoute(state.snapshot?.leagueId, "trading_block");
+    });
+
+    shadow.getElementById("btn-open-draft")?.addEventListener("click", () => {
+      navigateToBBGMRoute(state.snapshot?.leagueId, "draft");
+    });
+
+    shadow.querySelectorAll<HTMLButtonElement>("[data-neg-pid]").forEach(btn => {
+      btn.addEventListener("click", () => {
+        const pid = Number(btn.dataset.negPid);
+        navigateToBBGMRoute(state.snapshot?.leagueId, `negotiation/${pid}`);
+      });
     });
 
     // Click a Trade Finder suggestion -> auto-load partner team + player!
