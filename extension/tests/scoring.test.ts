@@ -11,6 +11,7 @@ import {
   rankDraftBoard,
   scorePlayer
 } from "../src/scoring";
+import { resolveSeasonAttr } from "../src/bbgm_idb";
 import type { BBGMPlayer, BBGMTeam, ModelWeights } from "../src/types";
 
 const weights = weightsJson as unknown as ModelWeights;
@@ -152,4 +153,19 @@ test("rankDraftBoard identifies undervalued steals vs consensus POT/OVR order", 
   const ranked = rankDraftBoard([highPotLowSkill, sleeper], needs);
   assert.equal(ranked[0]?.player.pid, sleeper.pid);
   assert.ok((ranked[0]?.stealDelta ?? 0) > 0);
+});
+
+test("resolveSeasonAttr resolves scalar, BBGM timeline arrays, and userTids arrays", () => {
+  assert.equal(resolveSeasonAttr(7, 2024), 7);
+  assert.equal(resolveSeasonAttr([{ start: null, value: 7 }], 2024), 7);
+  assert.equal(
+    resolveSeasonAttr([{ start: null, value: 9 }, { start: 2026, value: 7 }], 2027),
+    7
+  );
+  assert.equal(
+    resolveSeasonAttr([{ start: null, value: 9 }, { start: 2026, value: 7 }], 2024),
+    9
+  );
+  assert.equal(resolveSeasonAttr([7, 12], 2024), 7);
+  assert.equal(resolveSeasonAttr(undefined, 2024), null);
 });

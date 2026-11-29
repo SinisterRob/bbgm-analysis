@@ -26,6 +26,46 @@ function readAllFromStore<T>(db: IDBDatabase, storeName: string): Promise<T[]> {
 }
 
 /**
+ * Resolve a BBGM gameAttribute value which may be stored either as:
+ * - a direct scalar (e.g. 2024 or 136000)
+ * - a timeline array of `{ start?: number | null; value: T }` objects (e.g. userTid, salaryCap)
+ * - a plain array of numbers (e.g. userTids: [7])
+ */
+export function resolveSeasonAttr(raw: unknown, season: number): number | null {
+  if (typeof raw === "number" && Number.isFinite(raw)) {
+    return raw;
+  }
+  if (Array.isArray(raw) && raw.length > 0) {
+    // Plain number array (e.g. userTids: [7])
+    if (typeof raw[0] === "number" && Number.isFinite(raw[0])) {
+      return raw[0];
+    }
+    // Timeline array of { start, value } objects: pick the latest entry with start == null || start <= season.
+    let best: number | null = null;
+    let bestStart = -Infinity;
+    for (const item of raw) {
+      if (item && typeof item === "object" && "value" in item) {
+        const val = (item as { value: unknown }).value;
+        const startRaw = (item as { start?: unknown }).start;
+        if (typeof val !== "number" || !Number.isFinite(val)) continue;
+        const startNum = typeof startRaw === "number" && Number.isFinite(startRaw) ? startRaw : -Infinity;
+        if (startNum <= season && startNum >= bestStart) {
+          bestStart = startNum;
+          best = val;
+        }
+      }
+    }
+    if (best != null) return best;
+    // Fallback to last entry's value if all starts were > season.
+    const last = raw[raw.length - 1];
+    if (last && typeof last === "object" && typeof (last as { value?: unknown }).value === "number") {
+      return (last as { value: number }).value;
+    }
+  }
+  return null;
+}
+
+/**
  * Extract active league ID from BBGM URL path (e.g. /l/12/roster -> 12).
  */
 export function detectLeagueIdFromUrl(pathname: string = window.location.pathname): number | null {
@@ -82,17 +122,14 @@ export async function readActiveBBGMLeague(): Promise<LeagueSnapshot> {
       }
     }
 
-    const season = typeof attrMap.get("season") === "number"
-      ? (attrMap.get("season") as number)
-      : new Date().getFullYear();
+    const season = resolveSeasonAttr(attrMap.get("season"), 9999) ?? new Date().getFullYear();
 
-    const userTid = typeof attrMap.get("userTid") === "number"
-      ? (attrMap.get("userTid") as number)
-      : (teams[0]?.tid ?? 0);
+    const userTid =
+      resolveSeasonAttr(attrMap.get("userTid"), season) ??
+      resolveSeasonAttr(attrMap.get("userTids"), season) ??
+      (teams[0]?.tid ?? 0);
 
-    const salaryCapRaw = typeof attrMap.get("salaryCap") === "number"
-      ? (attrMap.get("salaryCap") as number)
-      : 136000;
+    const salaryCapRaw = resolveSeasonAttr(attrMap.get("salaryCap"), season) ?? 136000;
 
     // Keep active roster players (tid >= 0), free agents (tid == -1), and draft prospects (tid == -2).
     const relevantPlayers = players.filter(p => p.tid >= -2);

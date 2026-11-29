@@ -710,6 +710,36 @@
       req.onsuccess = () => resolve(req.result ?? []);
     });
   }
+  function resolveSeasonAttr(raw, season) {
+    if (typeof raw === "number" && Number.isFinite(raw)) {
+      return raw;
+    }
+    if (Array.isArray(raw) && raw.length > 0) {
+      if (typeof raw[0] === "number" && Number.isFinite(raw[0])) {
+        return raw[0];
+      }
+      let best = null;
+      let bestStart = -Infinity;
+      for (const item of raw) {
+        if (item && typeof item === "object" && "value" in item) {
+          const val = item.value;
+          const startRaw = item.start;
+          if (typeof val !== "number" || !Number.isFinite(val)) continue;
+          const startNum = typeof startRaw === "number" && Number.isFinite(startRaw) ? startRaw : -Infinity;
+          if (startNum <= season && startNum >= bestStart) {
+            bestStart = startNum;
+            best = val;
+          }
+        }
+      }
+      if (best != null) return best;
+      const last = raw[raw.length - 1];
+      if (last && typeof last === "object" && typeof last.value === "number") {
+        return last.value;
+      }
+    }
+    return null;
+  }
   function detectLeagueIdFromUrl(pathname = window.location.pathname) {
     const m = pathname.match(/^\/l\/(\d+)/);
     return m && m[1] ? Number.parseInt(m[1], 10) : null;
@@ -753,9 +783,9 @@
           attrMap.set(row.key, row.value);
         }
       }
-      const season = typeof attrMap.get("season") === "number" ? attrMap.get("season") : (/* @__PURE__ */ new Date()).getFullYear();
-      const userTid = typeof attrMap.get("userTid") === "number" ? attrMap.get("userTid") : teams[0]?.tid ?? 0;
-      const salaryCapRaw = typeof attrMap.get("salaryCap") === "number" ? attrMap.get("salaryCap") : 136e3;
+      const season = resolveSeasonAttr(attrMap.get("season"), 9999) ?? (/* @__PURE__ */ new Date()).getFullYear();
+      const userTid = resolveSeasonAttr(attrMap.get("userTid"), season) ?? resolveSeasonAttr(attrMap.get("userTids"), season) ?? (teams[0]?.tid ?? 0);
+      const salaryCapRaw = resolveSeasonAttr(attrMap.get("salaryCap"), season) ?? 136e3;
       const relevantPlayers = players.filter((p) => p.tid >= -2);
       return {
         leagueId: lid,
