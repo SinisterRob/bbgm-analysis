@@ -209,7 +209,8 @@ export function evaluateTrade(
   outgoing: ScoredPlayer[],
   incoming: ScoredPlayer[],
   teamPayrollM = 136,
-  salaryCapM = 136
+  salaryCapM = 136,
+  partnerPayrollM = 136
 ): TradeEvaluation {
   const sum = (arr: ScoredPlayer[], fn: (p: ScoredPlayer) => number) =>
     arr.reduce((acc, p) => acc + fn(p), 0);
@@ -228,21 +229,40 @@ export function evaluateTrade(
   const netSalaryM = round2(inSalaryM - outSalaryM);
   const netSurplusM = round2(inSurplusM - outSurplusM);
 
-  // BBGM salary-matching check: legal if post-trade payroll <= cap OR incoming <= 125% * outgoing + $2.5M.
-  const postTradePayroll = teamPayrollM - outSalaryM + inSalaryM;
-  const maxMatchAllowed = outSalaryM * 1.25 + 2.5;
-  let salaryLegal = true;
-  let salaryRuleNote = "Salary match legal";
+  // Two-sided BBGM salary-matching check:
+  // Each team is legal if its post-trade payroll <= cap OR its incoming <= 125% * outgoing + $2.5M.
+  const userPostPayroll = teamPayrollM - outSalaryM + inSalaryM;
+  const userMaxIn = outSalaryM * 1.25 + 2.5;
+  const userSalaryLegal =
+    (outgoing.length === 0 && incoming.length === 0) ||
+    userPostPayroll <= salaryCapM + 0.05 ||
+    inSalaryM <= userMaxIn + 0.05;
+
+  const partnerPostPayroll = partnerPayrollM - inSalaryM + outSalaryM;
+  const partnerMaxIn = inSalaryM * 1.25 + 2.5;
+  const partnerSalaryLegal =
+    (outgoing.length === 0 && incoming.length === 0) ||
+    partnerPostPayroll <= salaryCapM + 0.05 ||
+    outSalaryM <= partnerMaxIn + 0.05;
+
+  // How much additional salary the partner must send out so outSalaryM <= 1.25 * (inSalaryM + filler) + 2.5
+  const minPartnerOut = Math.max(0, (outSalaryM - 2.5) / 1.25);
+  const partnerFillerNeededM = partnerSalaryLegal ? 0 : round1(Math.max(0, minPartnerOut - inSalaryM));
+
+  const salaryLegal = userSalaryLegal && partnerSalaryLegal;
+  let salaryRuleNote = "Both teams cap-legal";
   if (outgoing.length === 0 && incoming.length === 0) {
-    salaryRuleNote = "Select players to evaluate";
-  } else if (postTradePayroll <= salaryCapM + 0.05) {
-    salaryRuleNote = `Legal (under $${salaryCapM.toFixed(0)}M cap)`;
-  } else if (inSalaryM <= maxMatchAllowed + 0.05) {
-    salaryRuleNote = `Legal (within 125% + $2.5M rule)`;
+    salaryRuleNote = "Select players or click Sync from BBGM to evaluate";
+  } else if (!userSalaryLegal && !partnerSalaryLegal) {
+    salaryRuleNote = "Illegal for both teams (exceeds 125% + $2.5M rule)";
+  } else if (!userSalaryLegal) {
+    const overBy = round1(inSalaryM - userMaxIn);
+    salaryRuleNote = `Your team over cap: incoming exceeds match by $${overBy}M`;
+  } else if (!partnerSalaryLegal) {
+    const pct = inSalaryM > 0 ? Math.round((outSalaryM / inSalaryM) * 100) : 999;
+    salaryRuleNote = `Partner over cap (${pct}% > 125%): partner must add ~$${partnerFillerNeededM}M filler`;
   } else {
-    salaryLegal = false;
-    const overBy = round1(inSalaryM - maxMatchAllowed);
-    salaryRuleNote = `Illegal: incoming exceeds match by $${overBy}M`;
+    salaryRuleNote = `Legal for both teams (cap $${salaryCapM.toFixed(0)}M)`;
   }
 
   // Composite score weighing both wins added and contract surplus.
@@ -269,6 +289,9 @@ export function evaluateTrade(
     inSurplusM,
     netSurplusM,
     salaryLegal,
+    userSalaryLegal,
+    partnerSalaryLegal,
+    partnerFillerNeededM,
     salaryRuleNote,
     verdict
   };
@@ -381,6 +404,13 @@ export function findBestTradeTargets(
   const weakPosSet = new Set<string>(needs.weakPositions);
 
   const candidates = allScored.filter(p => p.tid >= 0 && p.tid !== userTid);
+  // Precompute every partner team's total payroll so Trade Finder enforces two-sided cap legality!
+  const payrollByTid = new Map<number, number>();
+  for (const p of allScored) {
+    if (p.tid >= 0) {
+      payrollByTid.set(p.tid, (payrollByTid.get(p.tid) ?? 0) + p.salaryM);
+    }
+  }
   const suggestions: TradeSuggestion[] = [];
 
   for (const target of candidates) {
@@ -390,7 +420,8 @@ export function findBestTradeTargets(
     const ovrDiff = target.ovr - maxOutOvr;
     if (ovrDiff > maxOvrJump || ovrDiff < -8) continue;
 
-    const evalRes = evaluateTrade(outgoing, [target], teamPayrollM, salaryCapM);
+    const partnerPayrollM = payrollByTid.get(target.tid) ?? salaryCapM;
+    const evalRes = evaluateTrade(outgoing, [target], teamPayrollM, salaryCapM, partnerPayrollM);
     if (!evalRes.salaryLegal) continue;
     if (evalRes.netXWins <= 0.4 && evalRes.netSurplusM <= 3.0) continue;
 

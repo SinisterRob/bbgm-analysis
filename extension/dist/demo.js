@@ -728,6 +728,36 @@
     const target = `/l/${leagueId}/${subPath.replace(/^\/+/, "")}`;
     window.location.assign(target);
   }
+  async function readActiveTradeFromBBGM(leagueId) {
+    const db = await openDbReadOnly(`league${leagueId}`);
+    try {
+      const rows = await readAllFromStore(db, "trade");
+      const rec = rows.find((r) => r.rid === 0) ?? rows[0];
+      if (!rec || !Array.isArray(rec.teams) || rec.teams.length < 2) return null;
+      return {
+        teams: rec.teams.map((t) => ({
+          tid: t.tid,
+          pids: Array.isArray(t.pids) ? t.pids : [],
+          dpids: Array.isArray(t.dpids) ? t.dpids : []
+        }))
+      };
+    } finally {
+      db.close();
+    }
+  }
+  function readAllFromStore(db, storeName) {
+    return new Promise((resolve, reject) => {
+      if (!db.objectStoreNames.contains(storeName)) {
+        resolve([]);
+        return;
+      }
+      const tx = db.transaction(storeName, "readonly");
+      const store = tx.objectStore(storeName);
+      const req = store.getAll();
+      req.onerror = () => reject(req.error ?? new Error(`Failed reading store "${storeName}"`));
+      req.onsuccess = () => resolve(req.result ?? []);
+    });
+  }
 
   // src/scoring.ts
   var RATING_KEYS = [
@@ -882,7 +912,7 @@
       linearCoreAvg: round1(linearCoreAvg)
     };
   }
-  function evaluateTrade(outgoing, incoming, teamPayrollM = 136, salaryCapM = 136) {
+  function evaluateTrade(outgoing, incoming, teamPayrollM = 136, salaryCapM = 136, partnerPayrollM = 136) {
     const sum = (arr, fn) => arr.reduce((acc, p) => acc + fn(p), 0);
     const outXBpm = round2(sum(outgoing, (p) => p.xBpm));
     const inXBpm = round2(sum(incoming, (p) => p.xBpm));
@@ -896,20 +926,28 @@
     const netXWins = round2(inXWins - outXWins);
     const netSalaryM = round2(inSalaryM - outSalaryM);
     const netSurplusM = round2(inSurplusM - outSurplusM);
-    const postTradePayroll = teamPayrollM - outSalaryM + inSalaryM;
-    const maxMatchAllowed = outSalaryM * 1.25 + 2.5;
-    let salaryLegal = true;
-    let salaryRuleNote = "Salary match legal";
+    const userPostPayroll = teamPayrollM - outSalaryM + inSalaryM;
+    const userMaxIn = outSalaryM * 1.25 + 2.5;
+    const userSalaryLegal = outgoing.length === 0 && incoming.length === 0 || userPostPayroll <= salaryCapM + 0.05 || inSalaryM <= userMaxIn + 0.05;
+    const partnerPostPayroll = partnerPayrollM - inSalaryM + outSalaryM;
+    const partnerMaxIn = inSalaryM * 1.25 + 2.5;
+    const partnerSalaryLegal = outgoing.length === 0 && incoming.length === 0 || partnerPostPayroll <= salaryCapM + 0.05 || outSalaryM <= partnerMaxIn + 0.05;
+    const minPartnerOut = Math.max(0, (outSalaryM - 2.5) / 1.25);
+    const partnerFillerNeededM = partnerSalaryLegal ? 0 : round1(Math.max(0, minPartnerOut - inSalaryM));
+    const salaryLegal = userSalaryLegal && partnerSalaryLegal;
+    let salaryRuleNote = "Both teams cap-legal";
     if (outgoing.length === 0 && incoming.length === 0) {
-      salaryRuleNote = "Select players to evaluate";
-    } else if (postTradePayroll <= salaryCapM + 0.05) {
-      salaryRuleNote = `Legal (under $${salaryCapM.toFixed(0)}M cap)`;
-    } else if (inSalaryM <= maxMatchAllowed + 0.05) {
-      salaryRuleNote = `Legal (within 125% + $2.5M rule)`;
+      salaryRuleNote = "Select players or click Sync from BBGM to evaluate";
+    } else if (!userSalaryLegal && !partnerSalaryLegal) {
+      salaryRuleNote = "Illegal for both teams (exceeds 125% + $2.5M rule)";
+    } else if (!userSalaryLegal) {
+      const overBy = round1(inSalaryM - userMaxIn);
+      salaryRuleNote = `Your team over cap: incoming exceeds match by $${overBy}M`;
+    } else if (!partnerSalaryLegal) {
+      const pct = inSalaryM > 0 ? Math.round(outSalaryM / inSalaryM * 100) : 999;
+      salaryRuleNote = `Partner over cap (${pct}% > 125%): partner must add ~$${partnerFillerNeededM}M filler`;
     } else {
-      salaryLegal = false;
-      const overBy = round1(inSalaryM - maxMatchAllowed);
-      salaryRuleNote = `Illegal: incoming exceeds match by $${overBy}M`;
+      salaryRuleNote = `Legal for both teams (cap $${salaryCapM.toFixed(0)}M)`;
     }
     const composite = netXWins * 2.5 + netSurplusM * 0.45;
     let verdict = "Fair Value";
@@ -933,6 +971,9 @@
       inSurplusM,
       netSurplusM,
       salaryLegal,
+      userSalaryLegal,
+      partnerSalaryLegal,
+      partnerFillerNeededM,
       salaryRuleNote,
       verdict
     };
@@ -1004,12 +1045,19 @@
     const missingSkillSet = new Set(needs.missingSynergy.map((s) => s.skill));
     const weakPosSet = new Set(needs.weakPositions);
     const candidates = allScored.filter((p) => p.tid >= 0 && p.tid !== userTid);
+    const payrollByTid = /* @__PURE__ */ new Map();
+    for (const p of allScored) {
+      if (p.tid >= 0) {
+        payrollByTid.set(p.tid, (payrollByTid.get(p.tid) ?? 0) + p.salaryM);
+      }
+    }
     const suggestions = [];
     for (const target of candidates) {
       const maxOvrJump = outgoing.length > 1 ? 5 : 3;
       const ovrDiff = target.ovr - maxOutOvr;
       if (ovrDiff > maxOvrJump || ovrDiff < -8) continue;
-      const evalRes = evaluateTrade(outgoing, [target], teamPayrollM, salaryCapM);
+      const partnerPayrollM = payrollByTid.get(target.tid) ?? salaryCapM;
+      const evalRes = evaluateTrade(outgoing, [target], teamPayrollM, salaryCapM, partnerPayrollM);
       if (!evalRes.salaryLegal) continue;
       if (evalRes.netXWins <= 0.4 && evalRes.netSurplusM <= 3) continue;
       const fillsNeed = weakPosSet.has(target.posGroup);
@@ -1514,6 +1562,36 @@
         }
       }, 3500);
     }
+    function tradeLogKey() {
+      return `bbgm_copilot_tradelog_${state.snapshot?.leagueId ?? "demo"}`;
+    }
+    function loadTradeLog() {
+      try {
+        const raw = window.localStorage.getItem(tradeLogKey());
+        return raw ? JSON.parse(raw) : [];
+      } catch {
+        return [];
+      }
+    }
+    function appendTradeLog(entry) {
+      try {
+        const list = loadTradeLog();
+        list.unshift(entry);
+        window.localStorage.setItem(tradeLogKey(), JSON.stringify(list.slice(0, 50)));
+      } catch {
+      }
+    }
+    function applyActiveTrade(activeTrade) {
+      if (!activeTrade || activeTrade.teams.length < 2) return false;
+      const t0 = activeTrade.teams.find((t) => t.tid === state.selectedTid) ?? activeTrade.teams[0];
+      const t1 = activeTrade.teams.find((t) => t.tid !== t0?.tid) ?? activeTrade.teams[1];
+      if (!t0 || !t1) return false;
+      state.selectedTid = t0.tid;
+      state.tradePartnerTid = t1.tid;
+      state.tradeOutPids = new Set(t0.pids);
+      state.tradeInPids = new Set(t1.pids);
+      return t0.pids.length > 0 || t1.pids.length > 0;
+    }
     function playerLinkHtml(p) {
       const lid = state.snapshot?.leagueId;
       if (lid == null) return `<strong>${escapeHtml(p.name)}</strong>`;
@@ -1549,6 +1627,9 @@
         state.tradeOutPids.clear();
         state.tradeInPids.clear();
         rescore();
+        if (snap.activeTrade) {
+          applyActiveTrade(snap.activeTrade);
+        }
       } catch (err) {
         state.error = err instanceof Error ? err.message : String(err);
       } finally {
@@ -1785,7 +1866,8 @@
       const partnerPlayers = state.scored.filter((p) => p.tid === state.tradePartnerTid).sort((a, b) => b.xWins - a.xWins);
       const outgoing = myPlayers.filter((p) => state.tradeOutPids.has(p.pid));
       const incoming = partnerPlayers.filter((p) => state.tradeInPids.has(p.pid));
-      const evalRes = evaluateTrade(outgoing, incoming, needs.payrollM, snap.salaryCapM);
+      const partnerPayrollM = partnerPlayers.reduce((acc, p) => acc + p.salaryM, 0);
+      const evalRes = evaluateTrade(outgoing, incoming, needs.payrollM, snap.salaryCapM, partnerPayrollM);
       const verdictCls = evalRes.verdict.includes("Win") ? "v-win" : evalRes.verdict.includes("Overpay") ? "v-loss" : "v-fair";
       const capPill = outgoing.length === 0 && incoming.length === 0 ? "" : `<span class="badge ${evalRes.salaryLegal ? "b-good" : "b-neg"}" title="${escapeHtml(evalRes.salaryRuleNote)}">${evalRes.salaryLegal ? "Cap Legal" : "Salary Mismatch"}</span>`;
       const suggestions = outgoing.length > 0 ? findBestTradeTargets(outgoing, state.selectedTid, state.scored, snap.teams, needs.payrollM, snap.salaryCapM, needs, 5) : [];
@@ -1817,10 +1899,27 @@
         `;
       }).join("");
       const canStage = outgoing.length > 0 || incoming.length > 0;
+      const loggedDeals = loadTradeLog();
+      const logHtml = loggedDeals.length === 0 ? "" : `
+      <div class="suggest-box" style="border-left-color:#4c535f; margin-top:10px;">
+        <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:4px;">
+          <h4 style="margin:0; color:#4c535f;">Logged Deals &amp; Counter-Offers (${loggedDeals.length})</h4>
+          <button type="button" class="btn-xs" id="btn-export-log">Export JSON</button>
+        </div>
+        ${loggedDeals.slice(0, 5).map((d) => `
+          <div style="font-size:11px; padding:3px 0; border-bottom:1px solid #f0ece3; display:flex; justify-content:space-between; gap:6px;">
+            <span><strong>${escapeHtml(d.partnerAbbrev)}</strong>: ${escapeHtml(d.outgoingNames.join(", ") || "\u2014")} &rarr; ${escapeHtml(d.incomingNames.join(", ") || "\u2014")}</span>
+            <span class="num ${d.netXWins >= 0 ? "good-num" : "neg-num"}">${fmtSigned(d.netXWins)}W \xB7 ${fmtSigned(d.netSurplusM)}M</span>
+          </div>
+        `).join("")}
+      </div>
+    `;
       return `
       <div class="controls">
         <label>Partner: <select id="sel-trade-partner">${partnerOpts}</select></label>
-        <button type="button" class="btn-primary" id="btn-stage-trade" ${canStage ? "" : "disabled"} title="Pre-load this package into BBGM's Trade screen so you can propose it">Stage in BBGM Trade &rarr;</button>
+        <button type="button" class="btn" id="btn-sync-trade" title="Pull BBGM's live trade screen &amp; AI counter-offer into Trade Lab">Sync from BBGM</button>
+        <button type="button" class="btn-primary" id="btn-stage-trade" ${canStage ? "" : "disabled"} title="Pre-load this package into BBGM's Trade screen so you can propose it">Stage in BBGM &rarr;</button>
+        <button type="button" class="btn" id="btn-log-trade" ${canStage ? "" : "disabled"} title="Save this proposal / counter-offer to your local deal log">Log Deal</button>
         <button type="button" class="btn" id="btn-trade-clear">Clear</button>
       </div>
       <div class="trade-banner">
@@ -1850,6 +1949,7 @@
           ${renderPickList(partnerPlayers, "in")}
         </div>
       </div>
+      ${logHtml}
     `;
     }
     function render() {
@@ -1993,6 +2093,58 @@
         state.tradeOutPids.clear();
         state.tradeInPids.clear();
         render();
+      });
+      shadow.getElementById("btn-sync-trade")?.addEventListener("click", () => {
+        const lid = state.snapshot?.leagueId;
+        if (lid == null || !window.location.hostname.includes("basketball-gm.com")) {
+          setToast("Open a live league on play.basketball-gm.com to sync BBGM's trade screen.");
+          return;
+        }
+        void readActiveTradeFromBBGM(lid).then((active) => {
+          if (!active || !applyActiveTrade(active)) {
+            setToast("No players currently selected on BBGM's Trade screen.");
+          } else {
+            setToast("Synced live BBGM trade / counter-offer into Trade Lab.");
+          }
+        }).catch((err) => {
+          setToast(`Sync failed: ${err instanceof Error ? err.message : String(err)}`);
+        });
+      });
+      shadow.getElementById("btn-log-trade")?.addEventListener("click", () => {
+        if (!state.snapshot) return;
+        const myPlayers = state.scored.filter((p) => p.tid === state.selectedTid);
+        const partnerPlayers = state.scored.filter((p) => p.tid === state.tradePartnerTid);
+        const outgoing = myPlayers.filter((p) => state.tradeOutPids.has(p.pid));
+        const incoming = partnerPlayers.filter((p) => state.tradeInPids.has(p.pid));
+        const needs = getCurrentNeeds();
+        const partnerPayrollM = partnerPlayers.reduce((a, p) => a + p.salaryM, 0);
+        const ev = evaluateTrade(outgoing, incoming, needs.payrollM, state.snapshot.salaryCapM, partnerPayrollM);
+        const partnerAbbrev = state.snapshot.teams.find((t) => t.tid === state.tradePartnerTid)?.abbrev ?? "OPP";
+        appendTradeLog({
+          timestamp: (/* @__PURE__ */ new Date()).toISOString(),
+          season: state.snapshot.season,
+          partnerAbbrev,
+          outgoingNames: outgoing.map((p) => p.name),
+          incomingNames: incoming.map((p) => p.name),
+          netXWins: ev.netXWins,
+          netXBpm: ev.netXBpm,
+          netSalaryM: ev.netSalaryM,
+          netSurplusM: ev.netSurplusM,
+          salaryLegal: ev.salaryLegal,
+          verdict: ev.verdict
+        });
+        setToast("Saved deal to local trade log.");
+      });
+      shadow.getElementById("btn-export-log")?.addEventListener("click", () => {
+        const data = JSON.stringify(loadTradeLog(), null, 2);
+        const blob = new Blob([data], { type: "application/json" });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement("a");
+        a.href = url;
+        a.download = `bbgm-trade-log-league-${state.snapshot?.leagueId ?? "local"}.json`;
+        a.click();
+        URL.revokeObjectURL(url);
+        setToast("Exported trade log JSON.");
       });
       shadow.getElementById("btn-stage-trade")?.addEventListener("click", () => {
         const lid = state.snapshot?.leagueId;

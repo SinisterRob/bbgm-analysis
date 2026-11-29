@@ -109,15 +109,24 @@ test("star PG gets positive xBPM and significant skill synergy note", () => {
   assert.equal(s.teamAbbrev, "ATL");
 });
 
-test("evaluateTrade enforces 125% + $2.5M salary matching when over the cap", () => {
+test("evaluateTrade enforces two-sided 125% + $2.5M salary matching (including over-cap partner)", () => {
   const cheap = scorePlayer(cheapGemWing, 2024, weights, teams, true)!; // $4.5M
   const expensive = scorePlayer(overpaidBench, 2024, weights, teams, true)!; // $32.0M
-  // Over cap ($150M vs $136M cap): sending $4.5M cannot bring back $32M
-  const illegal = evaluateTrade([cheap], [expensive], 150, 136);
-  assert.equal(illegal.salaryLegal, false);
-  // Under cap ($90M vs $136M cap): $90 - $4.5 + $32 = $117.5M <= $136M -> legal!
-  const legalUnderCap = evaluateTrade([cheap], [expensive], 90, 136);
-  assert.equal(legalUnderCap.salaryLegal, true);
+  // User over cap ($150M vs $136M cap): sending $4.5M cannot bring back $32M
+  const illegalUser = evaluateTrade([cheap], [expensive], 150, 136, 100);
+  assert.equal(illegalUser.userSalaryLegal, false);
+  assert.equal(illegalUser.salaryLegal, false);
+
+  // User under cap, but Partner over cap ($220M vs $165M): sending $32M to Partner for $4.5M fails Partner's 125% rule!
+  const illegalPartner = evaluateTrade([expensive], [cheap], 160, 165, 220);
+  assert.equal(illegalPartner.userSalaryLegal, true);
+  assert.equal(illegalPartner.partnerSalaryLegal, false);
+  assert.equal(illegalPartner.salaryLegal, false);
+  assert.ok(illegalPartner.partnerFillerNeededM > 15, `Expected partner filler needed > $15M, got ${illegalPartner.partnerFillerNeededM}`);
+
+  // Both under cap after trade -> legal!
+  const legalBoth = evaluateTrade([cheap], [expensive], 90, 136, 100);
+  assert.equal(legalBoth.salaryLegal, true);
 });
 
 test("analyzeTeamNeeds and findBestTradeTargets surface realistic legal upgrades", () => {

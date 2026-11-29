@@ -59,6 +59,14 @@ export interface BBGMTeam {
   did?: number;
 }
 
+export interface ActiveTradeState {
+  teams: Array<{
+    tid: number;
+    pids: number[];
+    dpids: number[];
+  }>;
+}
+
 export interface LeagueSnapshot {
   leagueId?: number;
   leagueName: string;
@@ -67,6 +75,7 @@ export interface LeagueSnapshot {
   salaryCapM: number;
   teams: BBGMTeam[];
   players: BBGMPlayer[];
+  activeTrade?: ActiveTradeState | null;
 }
 
 export interface LinearModelSpec {
@@ -153,8 +162,25 @@ export interface TradeEvaluation {
   inSurplusM: number;
   netSurplusM: number;
   salaryLegal: boolean;
+  userSalaryLegal: boolean;
+  partnerSalaryLegal: boolean;
+  partnerFillerNeededM: number;
   salaryRuleNote: string;
   verdict: "Strong Win" | "Slight Win" | "Fair Value" | "Slight Overpay" | "Heavy Overpay";
+}
+
+export interface LoggedTrade {
+  timestamp: string;
+  season: number;
+  partnerAbbrev: string;
+  outgoingNames: string[];
+  incomingNames: string[];
+  netXWins: number;
+  netXBpm: number;
+  netSalaryM: number;
+  netSurplusM: number;
+  salaryLegal: boolean;
+  verdict: TradeEvaluation["verdict"];
 }
 
 export interface PositionGap {

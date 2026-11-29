@@ -1,7 +1,7 @@
 // extension/src/ui.ts
 // Shadow-DOM 4-tab GM Copilot decision drawer (Roster, Free Agents, Draft Board, Trade Lab).
 
-import { navigateToBBGMRoute, stageTradeInBBGM } from "./bbgm_idb";
+import { navigateToBBGMRoute, readActiveTradeFromBBGM, stageTradeInBBGM } from "./bbgm_idb";
 import {
   analyzeTeamNeeds,
   evaluateTrade,
@@ -10,7 +10,7 @@ import {
   rankDraftBoard,
   scorePlayer
 } from "./scoring";
-import type { LeagueSnapshot, ModelWeights, ScoredPlayer, TeamNeedsReport } from "./types";
+import type { LeagueSnapshot, LoggedTrade, ModelWeights, ScoredPlayer, TeamNeedsReport } from "./types";
 
 export type TabId = "roster" | "fa" | "draft" | "trade";
 
@@ -504,6 +504,41 @@ export function mountGMCopilotUI(
     }, 3500);
   }
 
+  function tradeLogKey(): string {
+    return `bbgm_copilot_tradelog_${state.snapshot?.leagueId ?? "demo"}`;
+  }
+
+  function loadTradeLog(): LoggedTrade[] {
+    try {
+      const raw = window.localStorage.getItem(tradeLogKey());
+      return raw ? (JSON.parse(raw) as LoggedTrade[]) : [];
+    } catch {
+      return [];
+    }
+  }
+
+  function appendTradeLog(entry: LoggedTrade) {
+    try {
+      const list = loadTradeLog();
+      list.unshift(entry);
+      window.localStorage.setItem(tradeLogKey(), JSON.stringify(list.slice(0, 50)));
+    } catch {
+      // ignore quota/private mode errors
+    }
+  }
+
+  function applyActiveTrade(activeTrade: LeagueSnapshot["activeTrade"]) {
+    if (!activeTrade || activeTrade.teams.length < 2) return false;
+    const t0 = activeTrade.teams.find(t => t.tid === state.selectedTid) ?? activeTrade.teams[0];
+    const t1 = activeTrade.teams.find(t => t.tid !== t0?.tid) ?? activeTrade.teams[1];
+    if (!t0 || !t1) return false;
+    state.selectedTid = t0.tid;
+    state.tradePartnerTid = t1.tid;
+    state.tradeOutPids = new Set(t0.pids);
+    state.tradeInPids = new Set(t1.pids);
+    return t0.pids.length > 0 || t1.pids.length > 0;
+  }
+
   function playerLinkHtml(p: ScoredPlayer): string {
     const lid = state.snapshot?.leagueId;
     if (lid == null) return `<strong>${escapeHtml(p.name)}</strong>`;
@@ -542,6 +577,10 @@ export function mountGMCopilotUI(
       state.tradeOutPids.clear();
       state.tradeInPids.clear();
       rescore();
+      // If BBGM currently has an active trade/counter-offer open, sync it automatically!
+      if (snap.activeTrade) {
+        applyActiveTrade(snap.activeTrade);
+      }
     } catch (err) {
       state.error = err instanceof Error ? err.message : String(err);
     } finally {
@@ -829,7 +868,8 @@ export function mountGMCopilotUI(
 
     const outgoing = myPlayers.filter(p => state.tradeOutPids.has(p.pid));
     const incoming = partnerPlayers.filter(p => state.tradeInPids.has(p.pid));
-    const evalRes = evaluateTrade(outgoing, incoming, needs.payrollM, snap.salaryCapM);
+    const partnerPayrollM = partnerPlayers.reduce((acc, p) => acc + p.salaryM, 0);
+    const evalRes = evaluateTrade(outgoing, incoming, needs.payrollM, snap.salaryCapM, partnerPayrollM);
 
     const verdictCls =
       evalRes.verdict.includes("Win") ? "v-win"
@@ -885,11 +925,29 @@ export function mountGMCopilotUI(
       }).join("");
 
     const canStage = outgoing.length > 0 || incoming.length > 0;
+    const loggedDeals = loadTradeLog();
+
+    const logHtml = loggedDeals.length === 0 ? "" : `
+      <div class="suggest-box" style="border-left-color:#4c535f; margin-top:10px;">
+        <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:4px;">
+          <h4 style="margin:0; color:#4c535f;">Logged Deals &amp; Counter-Offers (${loggedDeals.length})</h4>
+          <button type="button" class="btn-xs" id="btn-export-log">Export JSON</button>
+        </div>
+        ${loggedDeals.slice(0, 5).map(d => `
+          <div style="font-size:11px; padding:3px 0; border-bottom:1px solid #f0ece3; display:flex; justify-content:space-between; gap:6px;">
+            <span><strong>${escapeHtml(d.partnerAbbrev)}</strong>: ${escapeHtml(d.outgoingNames.join(", ") || "—")} &rarr; ${escapeHtml(d.incomingNames.join(", ") || "—")}</span>
+            <span class="num ${d.netXWins >= 0 ? "good-num" : "neg-num"}">${fmtSigned(d.netXWins)}W · ${fmtSigned(d.netSurplusM)}M</span>
+          </div>
+        `).join("")}
+      </div>
+    `;
 
     return `
       <div class="controls">
         <label>Partner: <select id="sel-trade-partner">${partnerOpts}</select></label>
-        <button type="button" class="btn-primary" id="btn-stage-trade" ${canStage ? "" : "disabled"} title="Pre-load this package into BBGM's Trade screen so you can propose it">Stage in BBGM Trade &rarr;</button>
+        <button type="button" class="btn" id="btn-sync-trade" title="Pull BBGM's live trade screen &amp; AI counter-offer into Trade Lab">Sync from BBGM</button>
+        <button type="button" class="btn-primary" id="btn-stage-trade" ${canStage ? "" : "disabled"} title="Pre-load this package into BBGM's Trade screen so you can propose it">Stage in BBGM &rarr;</button>
+        <button type="button" class="btn" id="btn-log-trade" ${canStage ? "" : "disabled"} title="Save this proposal / counter-offer to your local deal log">Log Deal</button>
         <button type="button" class="btn" id="btn-trade-clear">Clear</button>
       </div>
       <div class="trade-banner">
@@ -919,6 +977,7 @@ export function mountGMCopilotUI(
           ${renderPickList(partnerPlayers, "in")}
         </div>
       </div>
+      ${logHtml}
     `;
   }
 
@@ -1074,6 +1133,65 @@ export function mountGMCopilotUI(
       state.tradeOutPids.clear();
       state.tradeInPids.clear();
       render();
+    });
+
+    // Pull BBGM's live trade screen / AI counter-offer directly into Trade Lab!
+    shadow.getElementById("btn-sync-trade")?.addEventListener("click", () => {
+      const lid = state.snapshot?.leagueId;
+      if (lid == null || !window.location.hostname.includes("basketball-gm.com")) {
+        setToast("Open a live league on play.basketball-gm.com to sync BBGM's trade screen.");
+        return;
+      }
+      void readActiveTradeFromBBGM(lid)
+        .then(active => {
+          if (!active || !applyActiveTrade(active)) {
+            setToast("No players currently selected on BBGM's Trade screen.");
+          } else {
+            setToast("Synced live BBGM trade / counter-offer into Trade Lab.");
+          }
+        })
+        .catch(err => {
+          setToast(`Sync failed: ${err instanceof Error ? err.message : String(err)}`);
+        });
+    });
+
+    // Log current evaluated proposal / AI counter-offer to localStorage
+    shadow.getElementById("btn-log-trade")?.addEventListener("click", () => {
+      if (!state.snapshot) return;
+      const myPlayers = state.scored.filter(p => p.tid === state.selectedTid);
+      const partnerPlayers = state.scored.filter(p => p.tid === state.tradePartnerTid);
+      const outgoing = myPlayers.filter(p => state.tradeOutPids.has(p.pid));
+      const incoming = partnerPlayers.filter(p => state.tradeInPids.has(p.pid));
+      const needs = getCurrentNeeds();
+      const partnerPayrollM = partnerPlayers.reduce((a, p) => a + p.salaryM, 0);
+      const ev = evaluateTrade(outgoing, incoming, needs.payrollM, state.snapshot.salaryCapM, partnerPayrollM);
+      const partnerAbbrev = state.snapshot.teams.find(t => t.tid === state.tradePartnerTid)?.abbrev ?? "OPP";
+      appendTradeLog({
+        timestamp: new Date().toISOString(),
+        season: state.snapshot.season,
+        partnerAbbrev,
+        outgoingNames: outgoing.map(p => p.name),
+        incomingNames: incoming.map(p => p.name),
+        netXWins: ev.netXWins,
+        netXBpm: ev.netXBpm,
+        netSalaryM: ev.netSalaryM,
+        netSurplusM: ev.netSurplusM,
+        salaryLegal: ev.salaryLegal,
+        verdict: ev.verdict
+      });
+      setToast("Saved deal to local trade log.");
+    });
+
+    shadow.getElementById("btn-export-log")?.addEventListener("click", () => {
+      const data = JSON.stringify(loadTradeLog(), null, 2);
+      const blob = new Blob([data], { type: "application/json" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `bbgm-trade-log-league-${state.snapshot?.leagueId ?? "local"}.json`;
+      a.click();
+      URL.revokeObjectURL(url);
+      setToast("Exported trade log JSON.");
     });
 
     // Stage trade proposal into BBGM's unsent trade scratchpad and open /l/<lid>/trade!

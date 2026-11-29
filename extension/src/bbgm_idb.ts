@@ -1,7 +1,7 @@
 // extension/src/bbgm_idb.ts
 // Read-only IndexedDB reader for live leagues on https://play.basketball-gm.com/
 
-import type { BBGMPlayer, BBGMTeam, LeagueSnapshot } from "./types";
+import type { ActiveTradeState, BBGMPlayer, BBGMTeam, LeagueSnapshot } from "./types";
 
 function openDbReadOnly(name: string): Promise<IDBDatabase> {
   return new Promise((resolve, reject) => {
@@ -67,6 +67,27 @@ export function navigateToBBGMRoute(leagueId: number | undefined, subPath: strin
   if (leagueId == null) return;
   const target = `/l/${leagueId}/${subPath.replace(/^\/+/, "")}`;
   window.location.assign(target);
+}
+
+/**
+ * Read the current unsent trade proposal / AI counter-offer from BBGM's `trade` store (`rid: 0`).
+ */
+export async function readActiveTradeFromBBGM(leagueId: number): Promise<ActiveTradeState | null> {
+  const db = await openDbReadOnly(`league${leagueId}`);
+  try {
+    const rows = await readAllFromStore<{ rid?: number; teams?: Array<{ tid: number; pids?: number[]; dpids?: number[] }> }>(db, "trade");
+    const rec = rows.find(r => r.rid === 0) ?? rows[0];
+    if (!rec || !Array.isArray(rec.teams) || rec.teams.length < 2) return null;
+    return {
+      teams: rec.teams.map(t => ({
+        tid: t.tid,
+        pids: Array.isArray(t.pids) ? t.pids : [],
+        dpids: Array.isArray(t.dpids) ? t.dpids : []
+      }))
+    };
+  } finally {
+    db.close();
+  }
 }
 
 function readAllFromStore<T>(db: IDBDatabase, storeName: string): Promise<T[]> {
@@ -167,11 +188,24 @@ export async function readActiveBBGMLeague(): Promise<LeagueSnapshot> {
   const dbName = `league${lid}`;
   const db = await openDbReadOnly(dbName);
   try {
-    const [players, teams, gameAttrsRaw] = await Promise.all([
+    const [players, teams, gameAttrsRaw, tradeRows] = await Promise.all([
       readAllFromStore<BBGMPlayer>(db, "players"),
       readAllFromStore<BBGMTeam>(db, "teams"),
-      readAllFromStore<{ key: string; value: unknown }>(db, "gameAttributes")
+      readAllFromStore<{ key: string; value: unknown }>(db, "gameAttributes"),
+      readAllFromStore<{ rid?: number; teams?: Array<{ tid: number; pids?: number[]; dpids?: number[] }> }>(db, "trade")
     ]);
+
+    const tradeRec = tradeRows.find(r => r.rid === 0) ?? tradeRows[0];
+    const activeTrade: ActiveTradeState | null =
+      tradeRec && Array.isArray(tradeRec.teams) && tradeRec.teams.length >= 2
+        ? {
+            teams: tradeRec.teams.map(t => ({
+              tid: t.tid,
+              pids: Array.isArray(t.pids) ? t.pids : [],
+              dpids: Array.isArray(t.dpids) ? t.dpids : []
+            }))
+          }
+        : null;
 
     const attrMap = new Map<string, unknown>();
     for (const row of gameAttrsRaw) {
@@ -199,7 +233,8 @@ export async function readActiveBBGMLeague(): Promise<LeagueSnapshot> {
       userTid,
       salaryCapM: Math.round((salaryCapRaw / 1000) * 10) / 10,
       teams,
-      players: relevantPlayers
+      players: relevantPlayers,
+      activeTrade
     };
   } finally {
     db.close();
