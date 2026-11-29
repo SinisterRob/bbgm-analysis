@@ -18,7 +18,8 @@ import {
   fitOnlineAcceptanceModel,
   optimizePartnerTradePackages,
   predictAcceptance,
-  scoreDraftPicks
+  scoreDraftPicks,
+  suggestCapFixes
 } from "../src/acceptance_model";
 import type { BBGMDraftPick, BBGMPlayer, BBGMTeam, ModelWeights, TradeTrainingExample } from "../src/types";
 
@@ -263,4 +264,22 @@ test("optimizePartnerTradePackages finds legal multi-for-multi + picks deal with
   assert.ok((pkgs[0]?.expectedValue ?? 0) > 0);
   const feats = extractTradeFeatures(pkgs[0]!.outgoingPlayers, pkgs[0]!.incomingPlayers, pkgs[0]!.outgoingPicks, pkgs[0]!.incomingPicks);
   assert.ok(Number.isFinite(feats.aiValueDelta));
+});
+
+test("suggestCapFixes solves an over-cap partner 596% mismatch via filler add or salary drop", () => {
+  // Reproduces ATL sending $34.3M (CJ $21M + DFS $13.3M) to over-cap GS ($220M payroll vs $165M cap) for Melton ($5.5M)
+  const cj = scorePlayer({ ...overpaidBench, tid: 1, pid: 401, firstName: "CJ", lastName: "McCollum", contract: { amount: 21000, exp: 2027 } }, 2024, weights, teams, true)!;
+  const dfs = scorePlayer({ ...cheapGemWing, tid: 1, pid: 402, firstName: "Dorian", lastName: "Finney-Smith", contract: { amount: 13340, exp: 2029 } }, 2024, weights, teams, true)!;
+  const melton = scorePlayer({ ...cheapGemWing, tid: 0, pid: 403, firstName: "De'Anthony", lastName: "Melton", contract: { amount: 5500, exp: 2028 } }, 2024, weights, teams, true)!;
+  const gsBig1 = scorePlayer({ ...overpaidBench, tid: 0, pid: 404, firstName: "Andrew", lastName: "Wiggins", contract: { amount: 24000, exp: 2027 } }, 2024, weights, teams, true)!;
+  const gsExtra = scorePlayer({ ...overpaidBench, tid: 0, pid: 405, firstName: "Cap", lastName: "Anchor", contract: { amount: 190000, exp: 2027 } }, 2024, weights, teams, true)!;
+
+  const allScored = [cj, dfs, melton, gsBig1, gsExtra];
+  const fixes = suggestCapFixes(
+    1, 0, [cj, dfs], [melton], [], [],
+    allScored, Array.from(teams.values()), 165.45, PRIOR_ACCEPTANCE_WEIGHTS
+  );
+  assert.ok(fixes.length >= 1, "Should suggest at least 1 cap-legal adjustment");
+  assert.equal(fixes[0]?.evalRes.salaryLegal, true);
+  assert.ok(fixes[0]?.actionLabel?.includes("Add") || fixes[0]?.actionLabel?.includes("Drop"));
 });

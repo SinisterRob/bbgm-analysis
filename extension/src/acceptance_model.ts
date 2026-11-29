@@ -397,3 +397,193 @@ export function formatSigned1(v: number): string {
   const s = round1(v).toFixed(1);
   return v > 0 ? `+${s}` : s;
 }
+
+/**
+ * Dedicated Cap-Rule Solver:
+ * When the current trade package breaks either team's 125% + $2.5M salary-matching rule,
+ * finds the best human-readable 1-click adjustments:
+ *   1) Add 1, 2, or 3 salary-matching contracts from the team sending too little salary
+ *   2) Drop 1 or 2 contracts from the team sending too much salary
+ * Ranked by P(Accept) and Net Wins/Surplus so every suggestion is 100% cap-legal for BOTH teams.
+ */
+export function suggestCapFixes(
+  userTid: number,
+  partnerTid: number,
+  outgoingPlayers: ScoredPlayer[],
+  incomingPlayers: ScoredPlayer[],
+  outgoingPicks: ScoredDraftPick[],
+  incomingPicks: ScoredDraftPick[],
+  allScored: ScoredPlayer[],
+  teams: BBGMTeam[],
+  salaryCapM: number,
+  modelWeights: AcceptanceModelWeights,
+  maxFixes = 4
+): OptimizedTradeProposal[] {
+  const teamMap = new Map(teams.map(t => [t.tid, t]));
+  const userAbbrev = teamMap.get(userTid)?.abbrev ?? "YOU";
+  const partnerAbbrev = teamMap.get(partnerTid)?.abbrev ?? "OPP";
+
+  const myRoster = allScored.filter(p => p.tid === userTid);
+  const partnerRoster = allScored.filter(p => p.tid === partnerTid);
+  const myPayrollM = myRoster.reduce((a, p) => a + p.salaryM, 0);
+  const partnerPayrollM = partnerRoster.reduce((a, p) => a + p.salaryM, 0);
+
+  const baseEval = evaluateTrade(outgoingPlayers, incomingPlayers, myPayrollM, salaryCapM, partnerPayrollM);
+  if (baseEval.salaryLegal) return [];
+
+  const outPidSet = new Set(outgoingPlayers.map(p => p.pid));
+  const inPidSet = new Set(incomingPlayers.map(p => p.pid));
+
+  interface CandidateFix {
+    outP: ScoredPlayer[];
+    inP: ScoredPlayer[];
+    actionLabel: string;
+    numChanges: number;
+  }
+
+  const candidates: CandidateFix[] = [];
+
+  // Helper: generate 1-, 2-, and 3-player subsets from a small pool sorted by salary desc.
+  const buildSubsets = (pool: ScoredPlayer[], maxSize: number): ScoredPlayer[][] => {
+    const out: ScoredPlayer[][] = [];
+    const n = pool.length;
+    for (let i = 0; i < n; i++) {
+      out.push([pool[i]!]);
+      if (maxSize >= 2) {
+        for (let j = i + 1; j < n; j++) {
+          out.push([pool[i]!, pool[j]!]);
+          if (maxSize >= 3 && n <= 10) {
+            for (let k = j + 1; k < n; k++) {
+              out.push([pool[i]!, pool[j]!, pool[k]!]);
+            }
+          }
+        }
+      }
+    }
+    return out;
+  };
+
+  const shortName = (p: ScoredPlayer) => {
+    const parts = p.name.trim().split(/\s+/);
+    const last = parts[parts.length - 1] ?? p.name;
+    return `${last} ($${p.salaryM.toFixed(1)}M)`;
+  };
+
+  // Case A: Partner is over cap (you are sending too much salary, partner too little).
+  if (!baseEval.partnerSalaryLegal) {
+    // 1) Add 1-3 filler players from partner roster
+    const partnerAvail = partnerRoster
+      .filter(p => !inPidSet.has(p.pid) && p.salaryM >= 1.5)
+      .sort((a, b) => b.salaryM - a.salaryM)
+      .slice(0, 10);
+
+    for (const addSet of buildSubsets(partnerAvail, 3)) {
+      candidates.push({
+        outP: outgoingPlayers,
+        inP: [...incomingPlayers, ...addSet],
+        actionLabel: `+ Add ${addSet.map(shortName).join(" + ")} from ${partnerAbbrev}`,
+        numChanges: addSet.length
+      });
+    }
+
+    // 2) Drop 1-2 outgoing players from your side (keep at least 1 outgoing player)
+    if (outgoingPlayers.length >= 2) {
+      const dropPool = outgoingPlayers.slice().sort((a, b) => b.salaryM - a.salaryM).slice(0, 8);
+      for (const dropSet of buildSubsets(dropPool, Math.min(2, outgoingPlayers.length - 1))) {
+        const dropIds = new Set(dropSet.map(p => p.pid));
+        const kept = outgoingPlayers.filter(p => !dropIds.has(p.pid));
+        if (kept.length === 0) continue;
+        candidates.push({
+          outP: kept,
+          inP: incomingPlayers,
+          actionLabel: `− Drop ${dropSet.map(shortName).join(" + ")} from ${userAbbrev}`,
+          numChanges: dropSet.length
+        });
+      }
+    }
+  }
+
+  // Case B: Your team is over cap (partner is sending too much salary, you too little).
+  if (!baseEval.userSalaryLegal) {
+    // 1) Add 1-3 filler players from your roster
+    const myAvail = myRoster
+      .filter(p => !outPidSet.has(p.pid) && p.salaryM >= 1.5)
+      .sort((a, b) => b.salaryM - a.salaryM)
+      .slice(0, 10);
+
+    for (const addSet of buildSubsets(myAvail, 3)) {
+      candidates.push({
+        outP: [...outgoingPlayers, ...addSet],
+        inP: incomingPlayers,
+        actionLabel: `+ Add ${addSet.map(shortName).join(" + ")} from ${userAbbrev}`,
+        numChanges: addSet.length
+      });
+    }
+
+    // 2) Drop 1-2 incoming players from partner side (keep at least 1 incoming player)
+    if (incomingPlayers.length >= 2) {
+      const dropPool = incomingPlayers.slice().sort((a, b) => b.salaryM - a.salaryM).slice(0, 8);
+      for (const dropSet of buildSubsets(dropPool, Math.min(2, incomingPlayers.length - 1))) {
+        const dropIds = new Set(dropSet.map(p => p.pid));
+        const kept = incomingPlayers.filter(p => !dropIds.has(p.pid));
+        if (kept.length === 0) continue;
+        candidates.push({
+          outP: outgoingPlayers,
+          inP: kept,
+          actionLabel: `− Drop ${dropSet.map(shortName).join(" + ")} from ${partnerAbbrev}`,
+          numChanges: dropSet.length
+        });
+      }
+    }
+  }
+
+  const pickNetXWins =
+    incomingPicks.reduce((a, pk) => a + pk.modelXWins, 0) -
+    outgoingPicks.reduce((a, pk) => a + pk.modelXWins, 0);
+  const pickNetSurplus =
+    incomingPicks.reduce((a, pk) => a + pk.modelSurplusM, 0) -
+    outgoingPicks.reduce((a, pk) => a + pk.modelSurplusM, 0);
+
+  const seen = new Set<string>();
+  const validFixes: Array<OptimizedTradeProposal & { rankScore: number }> = [];
+
+  for (const c of candidates) {
+    const key = `${c.outP.map(p => p.pid).sort().join(",")}|${c.inP.map(p => p.pid).sort().join(",")}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+
+    const evalRes = evaluateTrade(c.outP, c.inP, myPayrollM, salaryCapM, partnerPayrollM);
+    if (!evalRes.salaryLegal) continue;
+
+    const feats = extractTradeFeatures(c.outP, c.inP, outgoingPicks, incomingPicks);
+    const pAccept = predictAcceptance(feats, modelWeights, true);
+    const totalNetXWins = round2(evalRes.netXWins + pickNetXWins);
+    const totalNetSurplusM = round2(evalRes.netSurplusM + pickNetSurplus);
+    const expectedValue = round2(pAccept * (totalNetXWins * 3.0 + totalNetSurplusM * 0.35));
+
+    // Prefer minimal-change, high-P(Accept), positive-value fixes.
+    const rankScore = pAccept * 12 + totalNetXWins * 1.5 + totalNetSurplusM * 0.15 - c.numChanges * 1.2;
+
+    validFixes.push({
+      partnerTid,
+      partnerAbbrev,
+      outgoingPlayers: c.outP,
+      incomingPlayers: c.inP,
+      outgoingPicks,
+      incomingPicks,
+      evalRes,
+      pAccept,
+      totalNetXWins,
+      totalNetSurplusM,
+      expectedValue,
+      summary: c.actionLabel,
+      actionLabel: c.actionLabel,
+      rankScore
+    });
+  }
+
+  return validFixes
+    .sort((a, b) => b.rankScore - a.rankScore)
+    .slice(0, maxFixes)
+    .map(({ rankScore: _r, ...rest }) => rest);
+}

@@ -968,44 +968,6 @@
     if (p.surplusValueM <= -8) return { label: "OVERPAID", tone: "neg" };
     return { label: "ROTATION", tone: "neu" };
   }
-  function findBestTradeTargets(outgoing, userTid, allScored, teams, teamPayrollM, salaryCapM, needs, maxResults = 6) {
-    if (outgoing.length === 0) return [];
-    const teamMap = new Map(teams.map((t) => [t.tid, t]));
-    const maxOutOvr = Math.max(...outgoing.map((p) => p.ovr));
-    const missingSkillSet = new Set(needs.missingSynergy.map((s) => s.skill));
-    const weakPosSet = new Set(needs.weakPositions);
-    const candidates = allScored.filter((p) => p.tid >= 0 && p.tid !== userTid);
-    const payrollByTid = /* @__PURE__ */ new Map();
-    for (const p of allScored) {
-      if (p.tid >= 0) {
-        payrollByTid.set(p.tid, (payrollByTid.get(p.tid) ?? 0) + p.salaryM);
-      }
-    }
-    const suggestions = [];
-    for (const target of candidates) {
-      const maxOvrJump = outgoing.length > 1 ? 5 : 3;
-      const ovrDiff = target.ovr - maxOutOvr;
-      if (ovrDiff > maxOvrJump || ovrDiff < -8) continue;
-      const partnerPayrollM = payrollByTid.get(target.tid) ?? salaryCapM;
-      const evalRes = evaluateTrade(outgoing, [target], teamPayrollM, salaryCapM, partnerPayrollM);
-      if (!evalRes.salaryLegal) continue;
-      if (evalRes.netXWins <= 0.4 && evalRes.netSurplusM <= 3) continue;
-      const fillsNeed = weakPosSet.has(target.posGroup);
-      const addsSynergy = target.skills.filter((sk) => missingSkillSet.has(sk));
-      const score = evalRes.netXWins * 3 + evalRes.netSurplusM * 0.35 + (fillsNeed ? 2.5 : 0) + addsSynergy.length * 2 - Math.max(0, ovrDiff) * 0.8;
-      suggestions.push({
-        partnerTid: target.tid,
-        partnerAbbrev: teamMap.get(target.tid)?.abbrev ?? target.teamAbbrev,
-        target,
-        evalRes,
-        ovrDiff,
-        fillsNeed,
-        addsSynergy,
-        score: round2(score)
-      });
-    }
-    return suggestions.sort((a, b) => b.score - a.score).slice(0, maxResults);
-  }
   function rankDraftBoard(prospects, needs) {
     if (prospects.length === 0) return [];
     const weakPosSet = new Set(needs.weakPositions);
@@ -1274,6 +1236,127 @@
   }
   function formatPct(p) {
     return `${Math.round(p * 100)}%`;
+  }
+  function suggestCapFixes(userTid, partnerTid, outgoingPlayers, incomingPlayers, outgoingPicks, incomingPicks, allScored, teams, salaryCapM, modelWeights, maxFixes = 4) {
+    const teamMap = new Map(teams.map((t) => [t.tid, t]));
+    const userAbbrev = teamMap.get(userTid)?.abbrev ?? "YOU";
+    const partnerAbbrev = teamMap.get(partnerTid)?.abbrev ?? "OPP";
+    const myRoster = allScored.filter((p) => p.tid === userTid);
+    const partnerRoster = allScored.filter((p) => p.tid === partnerTid);
+    const myPayrollM = myRoster.reduce((a, p) => a + p.salaryM, 0);
+    const partnerPayrollM = partnerRoster.reduce((a, p) => a + p.salaryM, 0);
+    const baseEval = evaluateTrade(outgoingPlayers, incomingPlayers, myPayrollM, salaryCapM, partnerPayrollM);
+    if (baseEval.salaryLegal) return [];
+    const outPidSet = new Set(outgoingPlayers.map((p) => p.pid));
+    const inPidSet = new Set(incomingPlayers.map((p) => p.pid));
+    const candidates = [];
+    const buildSubsets = (pool, maxSize) => {
+      const out = [];
+      const n = pool.length;
+      for (let i = 0; i < n; i++) {
+        out.push([pool[i]]);
+        if (maxSize >= 2) {
+          for (let j = i + 1; j < n; j++) {
+            out.push([pool[i], pool[j]]);
+            if (maxSize >= 3 && n <= 10) {
+              for (let k = j + 1; k < n; k++) {
+                out.push([pool[i], pool[j], pool[k]]);
+              }
+            }
+          }
+        }
+      }
+      return out;
+    };
+    const shortName = (p) => {
+      const parts = p.name.trim().split(/\s+/);
+      const last = parts[parts.length - 1] ?? p.name;
+      return `${last} ($${p.salaryM.toFixed(1)}M)`;
+    };
+    if (!baseEval.partnerSalaryLegal) {
+      const partnerAvail = partnerRoster.filter((p) => !inPidSet.has(p.pid) && p.salaryM >= 1.5).sort((a, b) => b.salaryM - a.salaryM).slice(0, 10);
+      for (const addSet of buildSubsets(partnerAvail, 3)) {
+        candidates.push({
+          outP: outgoingPlayers,
+          inP: [...incomingPlayers, ...addSet],
+          actionLabel: `+ Add ${addSet.map(shortName).join(" + ")} from ${partnerAbbrev}`,
+          numChanges: addSet.length
+        });
+      }
+      if (outgoingPlayers.length >= 2) {
+        const dropPool = outgoingPlayers.slice().sort((a, b) => b.salaryM - a.salaryM).slice(0, 8);
+        for (const dropSet of buildSubsets(dropPool, Math.min(2, outgoingPlayers.length - 1))) {
+          const dropIds = new Set(dropSet.map((p) => p.pid));
+          const kept = outgoingPlayers.filter((p) => !dropIds.has(p.pid));
+          if (kept.length === 0) continue;
+          candidates.push({
+            outP: kept,
+            inP: incomingPlayers,
+            actionLabel: `\u2212 Drop ${dropSet.map(shortName).join(" + ")} from ${userAbbrev}`,
+            numChanges: dropSet.length
+          });
+        }
+      }
+    }
+    if (!baseEval.userSalaryLegal) {
+      const myAvail = myRoster.filter((p) => !outPidSet.has(p.pid) && p.salaryM >= 1.5).sort((a, b) => b.salaryM - a.salaryM).slice(0, 10);
+      for (const addSet of buildSubsets(myAvail, 3)) {
+        candidates.push({
+          outP: [...outgoingPlayers, ...addSet],
+          inP: incomingPlayers,
+          actionLabel: `+ Add ${addSet.map(shortName).join(" + ")} from ${userAbbrev}`,
+          numChanges: addSet.length
+        });
+      }
+      if (incomingPlayers.length >= 2) {
+        const dropPool = incomingPlayers.slice().sort((a, b) => b.salaryM - a.salaryM).slice(0, 8);
+        for (const dropSet of buildSubsets(dropPool, Math.min(2, incomingPlayers.length - 1))) {
+          const dropIds = new Set(dropSet.map((p) => p.pid));
+          const kept = incomingPlayers.filter((p) => !dropIds.has(p.pid));
+          if (kept.length === 0) continue;
+          candidates.push({
+            outP: outgoingPlayers,
+            inP: kept,
+            actionLabel: `\u2212 Drop ${dropSet.map(shortName).join(" + ")} from ${partnerAbbrev}`,
+            numChanges: dropSet.length
+          });
+        }
+      }
+    }
+    const pickNetXWins = incomingPicks.reduce((a, pk) => a + pk.modelXWins, 0) - outgoingPicks.reduce((a, pk) => a + pk.modelXWins, 0);
+    const pickNetSurplus = incomingPicks.reduce((a, pk) => a + pk.modelSurplusM, 0) - outgoingPicks.reduce((a, pk) => a + pk.modelSurplusM, 0);
+    const seen = /* @__PURE__ */ new Set();
+    const validFixes = [];
+    for (const c of candidates) {
+      const key = `${c.outP.map((p) => p.pid).sort().join(",")}|${c.inP.map((p) => p.pid).sort().join(",")}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      const evalRes = evaluateTrade(c.outP, c.inP, myPayrollM, salaryCapM, partnerPayrollM);
+      if (!evalRes.salaryLegal) continue;
+      const feats = extractTradeFeatures(c.outP, c.inP, outgoingPicks, incomingPicks);
+      const pAccept = predictAcceptance(feats, modelWeights, true);
+      const totalNetXWins = round22(evalRes.netXWins + pickNetXWins);
+      const totalNetSurplusM = round22(evalRes.netSurplusM + pickNetSurplus);
+      const expectedValue = round22(pAccept * (totalNetXWins * 3 + totalNetSurplusM * 0.35));
+      const rankScore = pAccept * 12 + totalNetXWins * 1.5 + totalNetSurplusM * 0.15 - c.numChanges * 1.2;
+      validFixes.push({
+        partnerTid,
+        partnerAbbrev,
+        outgoingPlayers: c.outP,
+        incomingPlayers: c.inP,
+        outgoingPicks,
+        incomingPicks,
+        evalRes,
+        pAccept,
+        totalNetXWins,
+        totalNetSurplusM,
+        expectedValue,
+        summary: c.actionLabel,
+        actionLabel: c.actionLabel,
+        rankScore
+      });
+    }
+    return validFixes.sort((a, b) => b.rankScore - a.rankScore).slice(0, maxFixes).map(({ rankScore: _r, ...rest }) => rest);
   }
 
   // src/bbgm_idb.ts
@@ -1797,6 +1880,7 @@
       tradeInPids: /* @__PURE__ */ new Set(),
       tradeOutDpids: /* @__PURE__ */ new Set(),
       tradeInDpids: /* @__PURE__ */ new Set(),
+      tradePickerMode: "players",
       toast: null,
       showGuide: false
     };
@@ -2120,8 +2204,8 @@
     }
     function renderTradeTab(needs) {
       const snap = state.snapshot;
-      const myPlayers = state.scored.filter((p) => p.tid === state.selectedTid).sort((a, b) => b.xWins - a.xWins);
-      const partnerPlayers = state.scored.filter((p) => p.tid === state.tradePartnerTid).sort((a, b) => b.xWins - a.xWins);
+      const myPlayers = state.scored.filter((p) => p.tid === state.selectedTid).sort((a, b) => Number(state.tradeOutPids.has(b.pid)) - Number(state.tradeOutPids.has(a.pid)) || b.xWins - a.xWins);
+      const partnerPlayers = state.scored.filter((p) => p.tid === state.tradePartnerTid).sort((a, b) => Number(state.tradeInPids.has(b.pid)) - Number(state.tradeInPids.has(a.pid)) || b.xWins - a.xWins);
       const myPicks = state.scoredPicks.filter((pk) => pk.tid === state.selectedTid);
       const partnerPicks = state.scoredPicks.filter((pk) => pk.tid === state.tradePartnerTid);
       const outgoing = myPlayers.filter((p) => state.tradeOutPids.has(p.pid));
@@ -2139,140 +2223,164 @@
       const features = extractTradeFeatures(outgoing, incoming, outgoingPicks, incomingPicks);
       const hasAssets = outgoing.length + incoming.length + outgoingPicks.length + incomingPicks.length > 0;
       const pAccept = hasAssets ? predictAcceptance(features, accModel, evalRes.salaryLegal) : 0;
-      const evScore = hasAssets ? pAccept * (totalNetXWins * 3 + totalNetSurplusM * 0.35) : 0;
+      const plainVerdict = evalRes.verdict === "Strong Win" ? "Great Deal" : evalRes.verdict === "Slight Win" ? "Good Deal" : evalRes.verdict === "Fair Value" ? "Fair Deal" : evalRes.verdict === "Slight Overpay" ? "Slight Overpay" : "Bad Deal";
       const verdictCls = evalRes.verdict.includes("Win") ? "v-win" : evalRes.verdict.includes("Overpay") ? "v-loss" : "v-fair";
-      const capPill = !hasAssets ? "" : `<span class="badge ${evalRes.salaryLegal ? "b-good" : "b-neg"}" title="${escapeHtml(evalRes.salaryRuleNote)}">${evalRes.salaryLegal ? "Cap Legal" : "Salary Mismatch"}</span>`;
-      const modelBadge = accModel.nSamples === 0 ? `Prior Model (n=0)` : `Live Model (n=${accModel.nSamples} \xB7 ${Math.round((accModel.trainAcc ?? 0) * 100)}% acc)`;
-      const optPackages = optimizePartnerTradePackages(
-        state.selectedTid,
-        state.tradePartnerTid,
-        state.tradeOutPids,
-        state.tradeInPids,
-        state.scored,
-        state.scoredPicks,
-        snap.teams,
-        snap.salaryCapM,
-        accModel,
-        4
-      );
-      const optHtml = `
-      <div class="suggest-box" style="border-left-color:#c45a1a;">
-        <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:5px;">
-          <h4 style="margin:0; color:#c45a1a;">Multi-Player + Picks Optimizer (${escapeHtml(snap.teams.find((t) => t.tid === state.tradePartnerTid)?.abbrev ?? "Partner")})</h4>
-          <span class="badge b-neu">${modelBadge}</span>
+      const capPill = !hasAssets ? "" : `<span class="badge ${evalRes.salaryLegal ? "b-good" : "b-neg"}">${evalRes.salaryLegal ? "Cap Legal" : "Cap Broken"}</span>`;
+      let smartBoxHtml = "";
+      if (hasAssets && !evalRes.salaryLegal) {
+        const fixes = suggestCapFixes(
+          state.selectedTid,
+          state.tradePartnerTid,
+          outgoing,
+          incoming,
+          outgoingPicks,
+          incomingPicks,
+          state.scored,
+          snap.teams,
+          snap.salaryCapM,
+          accModel,
+          4
+        );
+        lastOptPackages = fixes;
+        smartBoxHtml = `
+        <div class="suggest-box" style="border-left-color:#b23838; background:#fffaf9;">
+          <h4 style="margin:0 0 6px; color:#b23838;">Fix Cap Rules (Click to Apply)</h4>
+          ${fixes.length === 0 ? `<div style="font-size:11.5px; color:#4c535f;">No 1\u20133 player adjustment satisfies both teams' 125% rule. Try a different partner or drop a max contract.</div>` : fixes.map((fx, idx) => `
+              <div class="suggest-row" data-apply-opt="${idx}">
+                <span><strong>${escapeHtml(fx.actionLabel ?? fx.summary)}</strong></span>
+                <span class="num" style="white-space:nowrap;">
+                  <span class="badge b-good">${formatPct(fx.pAccept)}</span>
+                  <span class="${fx.totalNetXWins >= 0 ? "good-num" : "neg-num"}">${fmtSigned(fx.totalNetXWins)}W</span>
+                </span>
+              </div>
+            `).join("")}
         </div>
-        ${optPackages.length === 0 ? `<div style="font-size:11px; color:#4c535f;">No legal +EV multi-player packages with this partner. Try another partner or clear incoming anchors.</div>` : optPackages.map((pkg, idx) => `
-            <div class="suggest-row" data-apply-opt="${idx}">
-              <span style="min-width:0; overflow:hidden; text-overflow:ellipsis;">
-                <strong>${escapeHtml(pkg.summary)}</strong>
-              </span>
-              <span class="num" style="white-space:nowrap;">
-                <span class="badge b-pos">${formatPct(pkg.pAccept)}</span>
-                <span class="good-num">${fmtSigned(pkg.totalNetXWins)}W \xB7 EV ${fmtSigned(pkg.expectedValue)}</span>
-              </span>
-            </div>
-          `).join("")}
-      </div>
-    `;
-      const suggestions = outgoing.length > 0 ? findBestTradeTargets(outgoing, state.selectedTid, state.scored, snap.teams, needs.payrollM, snap.salaryCapM, needs, 4) : [];
-      const suggestHtml = outgoing.length === 0 ? "" : `
-      <div class="suggest-box">
-        <h4>Quick 1-for-1 Targets Across All 29 Teams (Both Sides Cap-Legal)</h4>
-        ${suggestions.length === 0 ? `<div style="font-size:11px; color:#4c535f;">No 1-for-1 legal upgrades within \xB13 OVR \u2014 use the Multi-Player + Picks Optimizer above.</div>` : suggestions.map((s) => `
-            <div class="suggest-row" data-apply-partner="${s.partnerTid}" data-apply-pid="${s.target.pid}">
-              <span>
-                <strong>${escapeHtml(s.target.name)}</strong>
-                <span class="badge b-neu">${escapeHtml(s.partnerAbbrev)} \xB7 ${escapeHtml(s.target.pos)} \xB7 ${s.target.ovr} OVR</span>
-                ${s.fillsNeed ? `<span class="badge b-good">NEED</span>` : ""}
-                ${s.addsSynergy.map((sk) => `<span class="badge b-pos">+${sk}</span>`).join(" ")}
-              </span>
-              <span class="num good-num">${fmtSigned(s.evalRes.netXWins)}W \xB7 ${fmtSigned(s.evalRes.netSurplusM)}M</span>
-            </div>
-          `).join("")}
-      </div>
-    `;
+      `;
+      } else {
+        const optPackages = optimizePartnerTradePackages(
+          state.selectedTid,
+          state.tradePartnerTid,
+          state.tradeOutPids,
+          state.tradeInPids,
+          state.scored,
+          state.scoredPicks,
+          snap.teams,
+          snap.salaryCapM,
+          accModel,
+          3
+        );
+        lastOptPackages = optPackages;
+        const partnerAbbr = snap.teams.find((t) => t.tid === state.tradePartnerTid)?.abbrev ?? "Partner";
+        const modelTag = accModel.nSamples > 0 ? `Live model (${accModel.nSamples})` : "Base model";
+        smartBoxHtml = `
+        <div class="suggest-box" style="border-left-color:#1c6b72;">
+          <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:5px;">
+            <h4 style="margin:0; color:#1c6b72;">Best Legal Deals w/ ${escapeHtml(partnerAbbr)} (Click to Load)</h4>
+            <span class="badge b-neu">${modelTag}</span>
+          </div>
+          ${optPackages.length === 0 ? `<div style="font-size:11.5px; color:#4c535f;">Select a player to send out (or click <strong>Sync</strong> after an AI counter-offer).</div>` : optPackages.map((pkg, idx) => `
+              <div class="suggest-row" data-apply-opt="${idx}">
+                <span><strong>${escapeHtml(pkg.summary)}</strong></span>
+                <span class="num" style="white-space:nowrap;">
+                  <span class="badge b-pos">${formatPct(pkg.pAccept)}</span>
+                  <span class="good-num">${fmtSigned(pkg.totalNetXWins)}W</span>
+                </span>
+              </div>
+            `).join("")}
+        </div>
+      `;
+      }
       const partnerOpts = snap.teams.filter((t) => t.tid !== state.selectedTid).sort((a, b) => a.abbrev.localeCompare(b.abbrev)).map((t) => `<option value="${t.tid}" ${t.tid === state.tradePartnerTid ? "selected" : ""}>${escapeHtml(t.abbrev)} \u2014 ${escapeHtml(t.region)} ${escapeHtml(t.name)}</option>`).join("");
-      const renderPickList = (list, side) => list.map((p) => {
+      const renderPlayerRows = (list, side) => list.map((p) => {
         const isSel = side === "out" ? state.tradeOutPids.has(p.pid) : state.tradeInPids.has(p.pid);
         const cls = isSel ? side === "out" ? "selected-out" : "selected-in" : "";
         return `
           <div class="pick-row ${cls}" data-trade-side="${side}" data-pid="${p.pid}">
             <span><strong>${escapeHtml(p.name)}</strong> <span class="badge b-neu">${escapeHtml(p.pos)} ${p.ovr}</span></span>
-            <span class="num">${p.xWins.toFixed(1)}W \xB7 $${p.salaryM.toFixed(1)}M</span>
+            <span class="num">$${p.salaryM.toFixed(1)}M</span>
           </div>
         `;
       }).join("");
-      const renderDraftPickList = (picks, side) => picks.slice(0, 8).map((pk) => {
+      const renderPickRows = (picks, side) => picks.slice(0, 10).map((pk) => {
         const isSel = side === "out" ? state.tradeOutDpids.has(pk.dpid) : state.tradeInDpids.has(pk.dpid);
         const cls = isSel ? side === "out" ? "selected-out" : "selected-in" : "";
         return `
           <div class="pick-row ${cls}" data-pick-side="${side}" data-dpid="${pk.dpid}">
-            <span><strong>${escapeHtml(pk.label)}</strong> <span class="badge b-neu">~#${pk.projectedSlot}</span></span>
-            <span class="num">${pk.modelXWins.toFixed(1)}W \xB7 AI ${pk.aiValue.toFixed(0)}</span>
+            <span><strong>${escapeHtml(pk.label)}</strong></span>
+            <span class="num">~#${pk.projectedSlot} \xB7 ${pk.modelXWins.toFixed(1)}W</span>
           </div>
         `;
       }).join("");
       const logHtml = trainExamples.length === 0 ? "" : `
-      <div class="suggest-box" style="border-left-color:#4c535f; margin-top:10px;">
-        <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:4px;">
-          <h4 style="margin:0; color:#4c535f;">Live Training Log (${trainExamples.length} proposals)</h4>
-          <button type="button" class="btn-xs" id="btn-export-log">Export Training JSON</button>
+      <details style="margin-top:10px; background:#fff; border:1px solid #d9d2c5; border-radius:4px; padding:6px 10px; font-size:11.5px;">
+        <summary style="cursor:pointer; font-weight:700; color:#4c535f;">
+          Saved Proposals (${trainExamples.length})
+        </summary>
+        <div style="margin-top:6px;">
+          <button type="button" class="btn-xs" id="btn-export-log" style="margin-bottom:6px;">Export JSON</button>
+          ${trainExamples.slice(0, 8).map((d) => `
+            <div style="font-size:11px; padding:3px 0; border-bottom:1px solid #f0ece3; display:flex; justify-content:space-between; gap:6px;">
+              <span>
+                <span class="badge ${d.outcome === "accepted" ? "b-good" : d.outcome === "countered" ? "b-pos" : "b-neg"}">${d.outcome}</span>
+                <strong>${escapeHtml(d.partnerAbbrev)}</strong>: ${escapeHtml(d.outgoingNames.join("+") || "\u2014")} &rarr; ${escapeHtml(d.incomingNames.join("+") || "\u2014")}
+              </span>
+              <span class="num ${d.netXWins >= 0 ? "good-num" : "neg-num"}">${fmtSigned(d.netXWins)}W</span>
+            </div>
+          `).join("")}
         </div>
-        ${trainExamples.slice(0, 5).map((d) => `
-          <div style="font-size:11px; padding:3px 0; border-bottom:1px solid #f0ece3; display:flex; justify-content:space-between; gap:6px;">
-            <span>
-              <span class="badge ${d.outcome === "accepted" ? "b-good" : d.outcome === "countered" ? "b-pos" : "b-neg"}">${d.outcome.toUpperCase()}</span>
-              <strong>${escapeHtml(d.partnerAbbrev)}</strong>: ${escapeHtml(d.outgoingNames.join("+") || "\u2014")} &rarr; ${escapeHtml(d.incomingNames.join("+") || "\u2014")}
-            </span>
-            <span class="num ${d.netXWins >= 0 ? "good-num" : "neg-num"}">${fmtSigned(d.netXWins)}W</span>
-          </div>
-        `).join("")}
-      </div>
+      </details>
     `;
-      lastOptPackages = optPackages;
       return `
       <div class="controls">
         <label>Partner: <select id="sel-trade-partner">${partnerOpts}</select></label>
-        <button type="button" class="btn" id="btn-sync-trade" title="Pull BBGM's live trade screen &amp; AI counter-offer (players + picks)">Sync from BBGM</button>
-        <button type="button" class="btn-primary" id="btn-stage-trade" ${hasAssets ? "" : "disabled"} title="Pre-load players &amp; picks into BBGM's Trade screen">Stage in BBGM &rarr;</button>
+        <button type="button" class="btn" id="btn-sync-trade" title="Pull BBGM's live trade screen &amp; AI counter-offer">Sync</button>
+        <button type="button" class="btn-primary" id="btn-stage-trade" ${hasAssets ? "" : "disabled"}>Stage in BBGM &rarr;</button>
         <button type="button" class="btn" id="btn-trade-clear">Clear</button>
       </div>
+
       <div class="trade-banner">
         <div class="trade-verdict-row">
-          <strong>Package (${outgoing.length}P+${outgoingPicks.length}Pk &rarr; ${incoming.length}P+${incomingPicks.length}Pk)</strong>
+          <strong>${hasAssets ? `${outgoing.length} out ($${evalRes.outSalaryM.toFixed(1)}M) \u2192 ${incoming.length} in ($${evalRes.inSalaryM.toFixed(1)}M)` : "No players selected"}</strong>
           <span class="verdict-group">
             ${capPill}
-            <span class="verdict-pill ${verdictCls}">${evalRes.verdict}</span>
+            ${hasAssets ? `<span class="verdict-pill ${verdictCls}">${plainVerdict}</span>` : ""}
           </span>
         </div>
-        <div class="kpi-row" style="margin-bottom:6px;">
-          <div class="kpi"><div class="kpi-lbl">P(Accept)</div><div class="kpi-val ${pAccept >= 0.55 ? "good-num" : pAccept >= 0.35 ? "pos-num" : "neg-num"}">${hasAssets ? formatPct(pAccept) : "\u2014"}</div></div>
-          <div class="kpi"><div class="kpi-lbl">Net \u0394 xWins</div><div class="kpi-val ${totalNetXWins >= 0 ? "good-num" : "neg-num"}">${fmtSigned(totalNetXWins)}</div></div>
-          <div class="kpi"><div class="kpi-lbl">Net Surplus</div><div class="kpi-val ${totalNetSurplusM >= 0 ? "good-num" : "neg-num"}">${fmtSigned(totalNetSurplusM)}M</div></div>
-          <div class="kpi"><div class="kpi-lbl">Expected Val</div><div class="kpi-val ${evScore >= 0 ? "good-num" : "neg-num"}">${hasAssets ? fmtSigned(evScore) : "\u2014"}</div></div>
+        <div class="kpi-row" style="grid-template-columns: repeat(3, 1fr); margin-bottom:6px;">
+          <div class="kpi"><div class="kpi-lbl">Accept Chance</div><div class="kpi-val ${pAccept >= 0.55 ? "good-num" : pAccept >= 0.35 ? "pos-num" : "neg-num"}">${hasAssets ? formatPct(pAccept) : "\u2014"}</div></div>
+          <div class="kpi"><div class="kpi-lbl">Wins Impact</div><div class="kpi-val ${totalNetXWins >= 0 ? "good-num" : "neg-num"}">${hasAssets ? `${fmtSigned(totalNetXWins)}W` : "\u2014"}</div></div>
+          <div class="kpi"><div class="kpi-lbl">Net Value</div><div class="kpi-val ${totalNetSurplusM >= 0 ? "good-num" : "neg-num"}">${hasAssets ? `${fmtSigned(totalNetSurplusM)}M` : "\u2014"}</div></div>
         </div>
-        <div style="display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:6px; font-size:10.5px; color:#4c535f;">
-          <span>${escapeHtml(evalRes.salaryRuleNote)}</span>
-          <span style="display:inline-flex; gap:4px; align-items:center;">
-            <strong>Train P(Accept):</strong>
-            <button type="button" class="btn-xs" data-log-outcome="accepted" ${hasAssets ? "" : "disabled"}>Accepted \u2713</button>
-            <button type="button" class="btn-xs" data-log-outcome="countered" ${hasAssets ? "" : "disabled"}>Countered \u21BA</button>
-            <button type="button" class="btn-xs" data-log-outcome="rejected" ${hasAssets ? "" : "disabled"}>Rejected \u2717</button>
-          </span>
+        <div style="font-size:11px; color:${evalRes.salaryLegal ? "#4c535f" : "#b23838"}; font-weight:${evalRes.salaryLegal ? "500" : "600"};">
+          ${escapeHtml(evalRes.salaryRuleNote)}
         </div>
+        ${hasAssets ? `
+          <div style="margin-top:6px; padding-top:6px; border-top:1px solid #f0ece3; display:flex; align-items:center; justify-content:space-between; font-size:11px; color:#4c535f;">
+            <span>Log BBGM result to train model:</span>
+            <span style="display:inline-flex; gap:4px;">
+              <button type="button" class="btn-xs" data-log-outcome="accepted">Accepted \u2713</button>
+              <button type="button" class="btn-xs" data-log-outcome="countered">Countered \u21BA</button>
+              <button type="button" class="btn-xs" data-log-outcome="rejected">Rejected \u2717</button>
+            </span>
+          </div>
+        ` : ""}
       </div>
-      ${optHtml}
-      ${suggestHtml}
+
+      ${smartBoxHtml}
+
+      <div class="controls" style="margin-bottom:6px;">
+        <button type="button" class="btn ${state.tradePickerMode === "players" ? "btn-active" : ""}" data-picker-mode="players">Players (${outgoing.length}/${incoming.length})</button>
+        <button type="button" class="btn ${state.tradePickerMode === "picks" ? "btn-active" : ""}" data-picker-mode="picks">Draft Picks (${outgoingPicks.length}/${incomingPicks.length})</button>
+      </div>
+
       <div class="trade-cols">
         <div class="trade-col">
-          <h4>Send Out \u2014 Players &amp; Picks</h4>
-          ${renderDraftPickList(myPicks, "out")}
-          ${renderPickList(myPlayers, "out")}
+          <h4>You Send</h4>
+          ${state.tradePickerMode === "players" ? renderPlayerRows(myPlayers, "out") : renderPickRows(myPicks, "out")}
         </div>
         <div class="trade-col">
-          <h4>Receive \u2014 Players &amp; Picks</h4>
-          ${renderDraftPickList(partnerPicks, "in")}
-          ${renderPickList(partnerPlayers, "in")}
+          <h4>You Receive</h4>
+          ${state.tradePickerMode === "players" ? renderPlayerRows(partnerPlayers, "in") : renderPickRows(partnerPicks, "in")}
         </div>
       </div>
       ${logHtml}
@@ -2512,6 +2620,12 @@
           state.tradeInPids = new Set(pkg.incomingPlayers.map((p) => p.pid));
           state.tradeOutDpids = new Set(pkg.outgoingPicks.map((pk) => pk.dpid));
           state.tradeInDpids = new Set(pkg.incomingPicks.map((pk) => pk.dpid));
+          render();
+        });
+      });
+      shadow.querySelectorAll("[data-picker-mode]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          state.tradePickerMode = btn.dataset.pickerMode;
           render();
         });
       });

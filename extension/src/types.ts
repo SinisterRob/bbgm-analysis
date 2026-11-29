@@ -237,6 +237,7 @@ export interface OptimizedTradeProposal {
   totalNetSurplusM: number;
   expectedValue: number; // pAccept * (totalNetXWins * 3.0 + totalNetSurplusM * 0.35)
   summary: string;
+  actionLabel?: string; // plain-English adjustment, e.g. "+ Add Wiggins ($26.3M) from GS"
 }
 
 export interface LoggedTrade {
